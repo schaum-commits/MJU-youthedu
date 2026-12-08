@@ -138,7 +138,7 @@ service cloud.firestore {
           'imageUrl', 'isPublished', 'authorUid', 'authorName', 'createdAt', 'updatedAt'
         ]) &&
         data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
-        data.category in ['학술·세미나', '원우 교류', '현장 탐방', '공지사항'] &&
+        data.category in ['학술·세미나', '원우 교류', '현장 탐방', '공지사항', '외부 학술 행사'] &&
         data.eventDate is string && data.eventDate.size() >= 1 && data.eventDate.size() <= 40 &&
         data.location is string && data.location.size() >= 1 && data.location.size() <= 120 &&
         data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 300 &&

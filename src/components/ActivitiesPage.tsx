@@ -4,7 +4,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { ActivityCategory, CouncilActivity } from '../types/community';
 import { NotionSidePeekDrawer, ResilientImage } from './NotionPrimitives';
 
-const CATEGORIES: ActivityCategory[] = ['공지사항'];
+const CATEGORIES: ActivityCategory[] = ['공지사항', '외부 학술 행사'];
 
 export function ActivitiesPage({
   activities,

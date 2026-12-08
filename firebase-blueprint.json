@@ -221,7 +221,7 @@
         "title": { "type": "string", "minLength": 2, "maxLength": 120 },
         "category": {
           "type": "string",
-          "enum": ["학술·세미나", "원우 교류", "현장 탐방", "공지사항"]
+          "enum": ["학술·세미나", "원우 교류", "현장 탐방", "공지사항", "외부 학술 행사"]
         },
         "eventDate": { "type": "string", "minLength": 1, "maxLength": 40 },
         "location": { "type": "string", "minLength": 1, "maxLength": 120 },

@@ -3105,6 +3105,7 @@ export function AdminConsolePage({
                     <option value="원우 교류">원우 교류</option>
                     <option value="현장 탐방">현장 탐방</option>
                     <option value="공지사항">공지사항</option>
+                    <option value="외부 학술 행사">외부 학술 행사</option>
                   </select>
                 </div>
                 <div>

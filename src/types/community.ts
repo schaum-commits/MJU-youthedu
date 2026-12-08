@@ -4,7 +4,7 @@ export type DegreeProgram = '석사과정' | '박사과정' | '석박사통합�
 export type AcademicStatus = '재학' | '수료' | '졸업';
 export type MembershipStatus = 'pending' | 'approved' | 'rejected' | 'suspended';
 
-export type ActivityCategory = '학술·세미나' | '원우 교류' | '현장 탐방' | '공지사항';
+export type ActivityCategory = '학술·세미나' | '원우 교류' | '현장 탐방' | '공지사항' | '외부 학술 행사';
 export type BoardCategory = '공지사항' | '스터디 모집' | '학사·논문 Q&A' | '자유게시판';
 export type RecruitStatus = '모집중' | '마감' | '해당없음';
 export type TrendCategory =
