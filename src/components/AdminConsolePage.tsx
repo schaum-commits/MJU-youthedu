@@ -187,6 +187,7 @@ export function AdminConsolePage({
   const [actPublished, setActPublished] = useState(true);
   const [savingActivity, setSavingActivity] = useState(false);
   const [confirmDeleteActivityId, setConfirmDeleteActivityId] = useState<string | null>(null);
+  const [actCategoryFilter, setActCategoryFilter] = useState<'전체' | ActivityCategory>('전체');
 
   // Moderation State (Board Posts, Research Trends & Comments)
   const [boardPosts, setBoardPosts] = useState<BoardPost[]>([]);
@@ -537,12 +538,14 @@ export function AdminConsolePage({
   };
 
   // Activities CMS
-  const openCreateActivity = () => {
+  const openCreateActivity = (defaultCategory: ActivityCategory = '공지사항') => {
     setEditingActivity(null);
     setActTitle('');
-    setActCategory('학술·세미나');
+    setActCategory(defaultCategory);
     setActDate('2026.12.12 (토) 14:00');
-    setActLocation('명지대학교 인문캠퍼스');
+    setActLocation(
+      defaultCategory === '외부 학술 행사' ? '외부 학술대회장 / 온라인' : '명지대학교 인문캠퍼스'
+    );
     setActSummary('');
     setActContent('');
     setActImageUrl(ACTIVITY_PRESET_IMAGES[2].url);
@@ -1476,83 +1479,143 @@ export function AdminConsolePage({
 
           {/* Activities CMS */}
           <section className="rounded-xl border border-stone-200 bg-white p-6">
-            <div className="flex items-center justify-between gap-4 mb-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
               <div>
                 <h2 className="text-lg font-bold text-stone-900">원우회 활동 소개 관리</h2>
                 <p className="text-xs text-stone-500 mt-0.5">
-                  새로운 원우회 활동, 세미나, 현장 탐방 일정을 등록하거나 수정·삭제합니다.
+                  공지사항, 외부 학술 행사 등 원우회 활동 일정을 등록하거나 수정·삭제합니다.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={openCreateActivity}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#002968] hover:bg-[#001f4f] rounded-md whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                새 활동 추가
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => openCreateActivity('외부 학술 행사')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#002968] bg-[#F4F7FB] border border-[#D5DFEE] hover:bg-[#EAF0F8] rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  외부 학술 행사 새 활동 추가
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openCreateActivity('공지사항')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#002968] hover:bg-[#001f4f] rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  새 활동 추가
+                </button>
+              </div>
             </div>
 
-            <div className="divide-y divide-stone-100 border border-stone-200 rounded-lg overflow-hidden">
-              {activities.length === 0 ? (
-                <p className="p-6 text-center text-xs text-stone-500">등록된 활동이 없습니다.</p>
-              ) : (
-                activities.map((act) => (
-                  <div
-                    key={act.id}
-                    className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#F7F6F3]/60"
+            <div className="flex items-center gap-1 p-1 bg-stone-100 rounded-lg overflow-x-auto mb-4">
+              {(
+                ['전체', '공지사항', '외부 학술 행사', '학술·세미나', '원우 교류', '현장 탐방'] as const
+              ).map((cat) => {
+                const count =
+                  cat === '전체'
+                    ? activities.length
+                    : activities.filter((a) => a.category === cat).length;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setActCategoryFilter(cat)}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      actCategoryFilter === cat
+                        ? 'bg-white text-stone-900 shadow-sm'
+                        : 'text-stone-600 hover:text-stone-900'
+                    }`}
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 text-xs text-stone-500 mb-0.5">
-                        <span>{act.category}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums">{act.eventDate}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className={act.isPublished ? 'text-emerald-700' : 'text-amber-700'}>
-                          {act.isPublished ? '공개' : '비공개'}
-                        </span>
-                      </div>
-                      <p className="text-sm font-semibold text-stone-900 truncate">{act.title}</p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => openEditActivity(act)}
-                        className="px-2.5 py-1 text-xs font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 rounded cursor-pointer"
-                      >
-                        수정
-                      </button>
-                      {confirmDeleteActivityId === act.id ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteActivity(act.id)}
-                            className="px-2.5 py-1 text-xs font-medium text-white bg-red-600 rounded cursor-pointer"
-                          >
-                            삭제 확인
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteActivityId(null)}
-                            className="px-2 py-1 text-xs text-stone-600 cursor-pointer"
-                          >
-                            취소
-                          </button>
-                        </>
-                      ) : (
+                    {cat} ({count})
+                  </button>
+                );
+              })}
+            </div>
+
+            {(() => {
+              const filteredActivities =
+                actCategoryFilter === '전체'
+                  ? activities
+                  : activities.filter((act) => act.category === actCategoryFilter);
+
+              return (
+                <div className="divide-y divide-stone-100 border border-stone-200 rounded-lg overflow-hidden">
+                  {filteredActivities.length === 0 ? (
+                    <div className="p-6 text-center space-y-2.5">
+                      <p className="text-xs text-stone-500">
+                        {actCategoryFilter === '전체'
+                          ? '등록된 활동이 없습니다.'
+                          : `'${actCategoryFilter}' 분류에 등록된 활동이 없습니다.`}
+                      </p>
+                      {actCategoryFilter !== '전체' && (
                         <button
                           type="button"
-                          onClick={() => setConfirmDeleteActivityId(act.id)}
-                          className="px-2.5 py-1 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded cursor-pointer"
+                          onClick={() => openCreateActivity(actCategoryFilter)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#002968] bg-[#F4F7FB] border border-[#D5DFEE] hover:bg-[#EAF0F8] rounded-md cursor-pointer"
                         >
-                          삭제
+                          <Plus className="w-3.5 h-3.5" />
+                          {actCategoryFilter} 새 활동 추가
                         </button>
                       )}
                     </div>
-                  </div>
-                ))
-              )}
-            </div>
+                  ) : (
+                    filteredActivities.map((act) => (
+                      <div
+                        key={act.id}
+                        className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#F7F6F3]/60"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 text-xs text-stone-500 mb-0.5">
+                            <span>{act.category}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono tabular-nums">{act.eventDate}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className={act.isPublished ? 'text-emerald-700' : 'text-amber-700'}>
+                              {act.isPublished ? '공개' : '비공개'}
+                            </span>
+                          </div>
+                          <p className="text-sm font-semibold text-stone-900 truncate">{act.title}</p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openEditActivity(act)}
+                            className="px-2.5 py-1 text-xs font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 rounded cursor-pointer"
+                          >
+                            수정
+                          </button>
+                          {confirmDeleteActivityId === act.id ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteActivity(act.id)}
+                                className="px-2.5 py-1 text-xs font-medium text-white bg-red-600 rounded cursor-pointer"
+                              >
+                                삭제 확인
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteActivityId(null)}
+                                className="px-2 py-1 text-xs text-stone-600 cursor-pointer"
+                              >
+                                취소
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteActivityId(act.id)}
+                              className="px-2.5 py-1 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded cursor-pointer"
+                            >
+                              삭제
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              );
+            })()}
           </section>
         </div>
       )}
@@ -3064,7 +3127,11 @@ export function AdminConsolePage({
           >
             <div className="flex items-center justify-between px-6 py-4 border-b border-stone-200 bg-[#F7F6F3]">
               <h2 className="text-base font-bold text-stone-900">
-                {editingActivity ? '원우회 활동 수정' : '새 원우회 활동 등록'}
+                {editingActivity
+                  ? '원우회 활동 수정'
+                  : actCategory === '외부 학술 행사'
+                    ? '새 외부 학술 행사 등록'
+                    : '새 원우회 활동 등록'}
               </h2>
               <button
                 type="button"
@@ -3101,11 +3168,11 @@ export function AdminConsolePage({
                     onChange={(e) => setActCategory(e.target.value as ActivityCategory)}
                     className="w-full px-3 py-2 text-sm border border-stone-300 rounded-md bg-white"
                   >
+                    <option value="공지사항">공지사항</option>
+                    <option value="외부 학술 행사">외부 학술 행사</option>
                     <option value="학술·세미나">학술·세미나</option>
                     <option value="원우 교류">원우 교류</option>
                     <option value="현장 탐방">현장 탐방</option>
-                    <option value="공지사항">공지사항</option>
-                    <option value="외부 학술 행사">외부 학술 행사</option>
                   </select>
                 </div>
                 <div>
