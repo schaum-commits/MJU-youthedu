@@ -443,28 +443,24 @@ function parseNanetXmlResponse(xmlText: string): {
 
   for (const block of itemBlocks) {
     const title = extractXmlTag(block, ['title', 'TITLE', 'articleTitle', 'name']);
-    if (!title) continue;
-    const cn =
-      extractXmlTag(block, ['cn', 'CN', 'controlNo', 'id']) ||
-      makeSafePaperId('', '', title);
+    if (!title || isNonArticleTitle(title)) continue;
+    const rawCn = extractXmlTag(block, ['cn', 'CN', 'controlNo', 'id']);
+    const cn = rawCn || makeSafePaperId('', '', title);
     const authorRaw = extractXmlTag(block, ['author', 'AUTHOR', 'researcher', 'RESEARCHER', 'writer']);
-    const authors = authorRaw
-      ? authorRaw
-          .split(/[,;/|]/)
-          .map((a) => a.trim())
-          .filter(Boolean)
-          .slice(0, 12)
-      : ['저자 정보 미제공'];
-    const journalName =
-      extractXmlTag(block, ['publisher', 'PUBLISHER', 'journal', 'JOURNAL_NM', 'pub', 'source']) ||
-      '국회도서관 등재 자료';
+    const authors = sanitizeVerifiedAuthors(splitLibraryAuthors(authorRaw), 12);
+    if (authors.length === 0) continue;
+    const journalName = extractXmlTag(block, ['journal', 'JOURNAL_NM', 'publisher', 'PUBLISHER', 'pub', 'source']);
+    if (!journalName || isExcludedNonJournalSource(journalName, '')) continue;
     const publicationDate =
       extractXmlTag(block, ['pubyear', 'PUB_DATE', 'pubDate', 'regDate', 'year']) || '';
     const materialType =
       extractXmlTag(block, ['kn', 'gubun', 'className', 'materialType']) || '학술자료';
-    const detailUrl =
-      extractXmlTag(block, ['detailUrl', 'DETAIL_URL', 'url', 'link']) ||
-      `https://dl.nanet.go.kr/detail.do?cn=${encodeURIComponent(cn)}`;
+    const rawDetailUrl = extractXmlTag(block, ['detailUrl', 'DETAIL_URL', 'url', 'link']);
+    const detailUrl = isTrustedHttpUrl(rawDetailUrl)
+      ? rawDetailUrl
+      : rawCn
+        ? `https://dl.nanet.go.kr/detail.do?cn=${encodeURIComponent(rawCn)}`
+        : '';
 
     items.push({
       sourceId: cn,
@@ -515,24 +511,24 @@ function parseNanetJsonResponse(rawJson: unknown): {
   const items: NanetPaperPreview[] = [];
   for (const row of rawList as Array<Record<string, unknown>>) {
     const title = stripTags(String(row.title || row.TITLE || row.articleTitle || ''));
-    if (!title) continue;
-    const cn = String(row.cn || row.CN || row.controlNo || makeSafePaperId('', '', title));
+    if (!title || isNonArticleTitle(title)) continue;
+    const rawCn = String(row.cn || row.CN || row.controlNo || '').trim();
+    const cn = rawCn || makeSafePaperId('', '', title);
     const authorStr = stripTags(String(row.author || row.AUTHOR || row.RESEARCHER || ''));
-    const authors = authorStr
-      ? authorStr
-          .split(/[,;/|]/)
-          .map((a) => a.trim())
-          .filter(Boolean)
-          .slice(0, 12)
-      : ['저자 정보 미제공'];
-    const journalName =
-      stripTags(String(row.publisher || row.PUBLISHER || row.journal || row.JOURNAL_NM || '')) ||
-      '국회도서관 등재 자료';
+    const authors = sanitizeVerifiedAuthors(splitLibraryAuthors(authorStr), 12);
+    if (authors.length === 0) continue;
+    const journalName = stripTags(
+      String(row.journal || row.JOURNAL_NM || row.publisher || row.PUBLISHER || '')
+    );
+    if (!journalName || isExcludedNonJournalSource(journalName, '')) continue;
     const publicationDate = String(row.pubyear || row.PUB_DATE || row.pubDate || '').slice(0, 20);
     const materialType = String(row.kn || row.gubun || row.className || '학술자료').slice(0, 60);
-    const detailUrl =
-      String(row.detailUrl || row.DETAIL_URL || row.url || '').trim() ||
-      `https://dl.nanet.go.kr/detail.do?cn=${encodeURIComponent(cn)}`;
+    const rawDetailUrl = String(row.detailUrl || row.DETAIL_URL || row.url || '').trim();
+    const detailUrl = isTrustedHttpUrl(rawDetailUrl)
+      ? rawDetailUrl
+      : rawCn
+        ? `https://dl.nanet.go.kr/detail.do?cn=${encodeURIComponent(rawCn)}`
+        : '';
 
     items.push({
       sourceId: cn,
@@ -680,27 +676,19 @@ function parseNlJsonResponse(rawJson: unknown): {
   const items: NlPaperPreview[] = [];
   for (const row of rawList as Array<Record<string, unknown>>) {
     const title = stripTags(String(row.title_info || row.title || ''));
-    if (!title) continue;
+    if (!title || isNonArticleTitle(title)) continue;
     const controlNo = String(row.control_no || row.id || makeSafePaperId('', '', title));
     const authorStr = stripTags(String(row.author_info || row.author || ''));
-    const authors = authorStr
-      ? authorStr
-          .split(/[,;/|]/)
-          .map((a) => a.trim())
-          .filter(Boolean)
-          .slice(0, 12)
-      : ['저자 정보 미제공'];
-    const journalName =
-      stripTags(String(row.pub_info || row.publisher || '')) || '국립중앙도서관 소장 자료';
+    const authors = sanitizeVerifiedAuthors(splitLibraryAuthors(authorStr), 12);
+    if (authors.length === 0) continue;
+    const journalName = stripTags(String(row.pub_info || row.publisher || ''));
+    if (!journalName || isExcludedNonJournalSource(journalName, '')) continue;
     const publicationDate = stripTags(String(row.pub_year_info || row.pub_year || '')).slice(0, 20);
     const materialType =
       stripTags(String(row.type_name || row.category || row.manage_name || '학술자료')).slice(0, 60);
     const rawDetail = String(row.detail_link || row.url || '').trim();
-    const detailUrl = rawDetail.startsWith('http')
-      ? rawDetail
-      : rawDetail.startsWith('/')
-        ? `https://www.nl.go.kr${rawDetail}`
-        : `https://www.nl.go.kr/NL/contents/search.do?srchTarget=total&pageNum=1&pageSize=10&kwd=${encodeURIComponent(title)}`;
+    const candidateDetail = rawDetail.startsWith('/') ? `https://www.nl.go.kr${rawDetail}` : rawDetail;
+    const detailUrl = isTrustedHttpUrl(candidateDetail) ? candidateDetail : '';
 
     items.push({
       sourceId: controlNo,
@@ -735,28 +723,20 @@ function parseNlXmlResponse(xmlText: string): {
 
   for (const block of itemBlocks) {
     const title = extractXmlTag(block, ['title_info', 'title']);
-    if (!title) continue;
+    if (!title || isNonArticleTitle(title)) continue;
     const controlNo =
       extractXmlTag(block, ['control_no', 'id']) || makeSafePaperId('', '', title);
     const authorStr = extractXmlTag(block, ['author_info', 'author']);
-    const authors = authorStr
-      ? authorStr
-          .split(/[,;/|]/)
-          .map((a) => a.trim())
-          .filter(Boolean)
-          .slice(0, 12)
-      : ['저자 정보 미제공'];
-    const journalName =
-      extractXmlTag(block, ['pub_info', 'publisher']) || '국립중앙도서관 소장 자료';
+    const authors = sanitizeVerifiedAuthors(splitLibraryAuthors(authorStr), 12);
+    if (authors.length === 0) continue;
+    const journalName = extractXmlTag(block, ['pub_info', 'publisher']);
+    if (!journalName || isExcludedNonJournalSource(journalName, '')) continue;
     const publicationDate = extractXmlTag(block, ['pub_year_info', 'pub_year']).slice(0, 20);
     const materialType =
       extractXmlTag(block, ['type_name', 'category', 'manage_name']) || '학술자료';
     const rawDetail = extractXmlTag(block, ['detail_link', 'url']);
-    const detailUrl = rawDetail.startsWith('http')
-      ? rawDetail
-      : rawDetail.startsWith('/')
-        ? `https://www.nl.go.kr${rawDetail}`
-        : `https://www.nl.go.kr/NL/contents/search.do?srchTarget=total&pageNum=1&pageSize=10&kwd=${encodeURIComponent(title)}`;
+    const candidateDetail = rawDetail.startsWith('/') ? `https://www.nl.go.kr${rawDetail}` : rawDetail;
+    const detailUrl = isTrustedHttpUrl(candidateDetail) ? candidateDetail : '';
 
     items.push({
       sourceId: controlNo,
@@ -935,27 +915,43 @@ function parseDbpiaXmlResponse(xmlText: string): {
     // Title is top-level inside <item>; extract before nested blocks if possible
     const titleMatch = block.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
     const title = cleanDbpiaText(titleMatch?.[1] || '');
-    if (!title) continue;
+    if (!title || isNonArticleTitle(title)) continue;
 
-    // Extract authors from <authors><author><name>...</name></author></authors>
+    // Extract DBpia type if provided and skip non-journal items (books/magazines/newspapers/etc.)
+    const docTypeRaw = cleanDbpiaText(
+      block.match(/<type\b[^>]*>([\s\S]*?)<\/type>/i)?.[1] || ''
+    ).toLowerCase();
+    if (
+      docTypeRaw &&
+      /(도서|단행본|ebook|e-book|잡지|매거진|신문|기사|보고서|학위|논문집안내|book|magazine|newspaper)/i.test(
+        docTypeRaw
+      )
+    ) {
+      continue;
+    }
+
+    // Extract authors strictly from <authors><author><name>...</name></author></authors>
     const authorsBlock = block.match(/<authors\b[^>]*>([\s\S]*?)<\/authors>/i)?.[1] || '';
-    const authorMatches = Array.from(authorsBlock.matchAll(/<name\b[^>]*>([\s\S]*?)<\/name>/gi))
-      .map((m) => cleanDbpiaText(m[1] || ''))
-      .filter(Boolean);
-    const authors =
-      authorMatches.length > 0 ? authorMatches.slice(0, 12) : ['저자 정보 미제공'];
+    const authorBlocks = authorsBlock.match(/<author\b[^>]*>[\s\S]*?<\/author>/gi) || [];
+    const rawAuthorNames =
+      authorBlocks.length > 0
+        ? authorBlocks.map((ab) => cleanDbpiaText(ab.match(/<name\b[^>]*>([\s\S]*?)<\/name>/i)?.[1] || ''))
+        : Array.from(authorsBlock.matchAll(/<name\b[^>]*>([\s\S]*?)<\/name>/gi)).map((m) =>
+            cleanDbpiaText(m[1] || '')
+          );
+    const authors = sanitizeVerifiedAuthors(rawAuthorNames, 12);
+    if (authors.length === 0) continue;
 
     // Extract journal name from <publication><name>...</name></publication>
     const pubBlock = block.match(/<publication\b[^>]*>([\s\S]*?)<\/publication>/i)?.[1] || '';
-    const journalName =
-      cleanDbpiaText(pubBlock.match(/<name\b[^>]*>([\s\S]*?)<\/name>/i)?.[1] || '') ||
-      'DBpia 수록 학술지';
+    const journalName = cleanDbpiaText(pubBlock.match(/<name\b[^>]*>([\s\S]*?)<\/name>/i)?.[1] || '');
 
     // Extract publisher/society from <publisher><name>...</name></publisher>
     const publisherBlock = block.match(/<publisher\b[^>]*>([\s\S]*?)<\/publisher>/i)?.[1] || '';
     const publisherName = cleanDbpiaText(
       publisherBlock.match(/<name\b[^>]*>([\s\S]*?)<\/name>/i)?.[1] || ''
     );
+    if (!journalName || isExcludedNonJournalSource(journalName, publisherName)) continue;
 
     // Extract issue <yymm>
     const issueBlock = block.match(/<issue\b[^>]*>([\s\S]*?)<\/issue>/i)?.[1] || '';
@@ -973,11 +969,10 @@ function parseDbpiaXmlResponse(xmlText: string): {
     const linkUrlRaw = cleanDbpiaText(
       block.match(/<link_url\b[^>]*>([\s\S]*?)<\/link_url>/i)?.[1] || ''
     );
-    const nodeIdMatch = linkUrlRaw.match(/nodeId=([A-Za-z0-9_-]+)/i);
-    const sourceId = nodeIdMatch?.[1] || makeSafePaperId('', linkUrlRaw, title);
-    const paperUrl = linkUrlRaw.startsWith('http')
-      ? linkUrlRaw
-      : `https://www.dbpia.co.kr/search/topSearch?searchOption=all&query=${encodeURIComponent(title)}`;
+    const paperUrl = isTrustedHttpUrl(linkUrlRaw) ? linkUrlRaw : '';
+    if (!paperUrl) continue;
+    const nodeIdMatch = paperUrl.match(/nodeId=([A-Za-z0-9_-]+)/i);
+    const sourceId = nodeIdMatch?.[1] || makeSafePaperId('', paperUrl, title);
 
     items.push({
       sourceId,
@@ -1187,6 +1182,445 @@ function normalizeDoi(doi?: string | null): string {
     .trim()
     .replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '')
     .toLowerCase();
+}
+
+const DOI_REGEX = /^10\.\d{4,9}\/[-._;()/:A-Z0-9]+$/i;
+const ISSN_REGEX = /^\d{4}-\d{3}[\dX]$/i;
+
+function isValidDoi(doi?: string | null): boolean {
+  const clean = normalizeDoi(doi);
+  return Boolean(clean && DOI_REGEX.test(clean));
+}
+
+function isValidIssn(issn?: string | null): boolean {
+  if (!issn) return false;
+  return ISSN_REGEX.test(issn.trim());
+}
+
+function isTrustedHttpUrl(rawUrl?: string | null): boolean {
+  const cleaned = String(rawUrl || '').trim();
+  if (!cleaned) return false;
+  if (!/^https?:\/\//i.test(cleaned)) return false;
+  const lower = cleaned.toLowerCase();
+  if (lower.includes('vertexaisearch.cloud.google.com')) return false;
+  try {
+    const parsed = new URL(cleaned);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+const INVALID_AUTHOR_EXACT = new Set([
+  '저자 정보 확인 중',
+  '저자 정보 미제공',
+  '저자 미상',
+  '저자 미확인',
+  '알 수 없음',
+  '작자 미상',
+  '편집부',
+  '편집위원회',
+  '편집자',
+  '편집국',
+  '관리자',
+  '운영자',
+  '사무국',
+  'anonymous',
+  'unknown',
+  'unknown author',
+  'n/a',
+  'na',
+  'none',
+  'null',
+  'et al',
+  'et al.',
+  'editor',
+  'editors',
+  'editorial',
+  'editorial board',
+  'editorial office',
+  'editorial team',
+  'staff',
+  'admin',
+  'correspondence',
+  'author',
+  'authors',
+  'the author',
+  'the authors',
+  'committee',
+]);
+
+function cleanAuthorToken(raw: string): string {
+  return stripTags(String(raw || ''))
+    .replace(/\s*\((?:지음|저|역|편|감수|공저|글|그림|교신저자|제1저자|책임저자)\)\s*/g, '')
+    .replace(/\s+(?:지음|옮김|엮음|편저|공저|감수)$/g, '')
+    .replace(/^[\s,.;:|/·\-]+|[\s,.;:|/·\-]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const AFFILIATION_OR_ROLE_RE =
+  /(대학교|대학원|교육청|교육원|연구원|연구소|연구위원|센터장|수련관|문화의집|복지관|상담센터|청소년성문화센터|학과|학부|박사수료|박사과정|석사과정|박사|석사|부교수|조교수|명예교수|겸임교수|객원교수|연구원장|이사장|사무총장|협회|재단|학회|위원회|정부부처|청\s|부\s|university|college|department\s+of|school\s+of|faculty\s+of|graduate\s+school|institute\s+of|research\s+center|laboratory|ministry\s+of|association|foundation|corporation|ph\.?d\.?\s*candidate)/i;
+
+function isValidAuthorName(name: string): boolean {
+  if (!name || name.length < 2 || name.length > 60) return false;
+  const lower = name.toLowerCase().trim();
+  if (INVALID_AUTHOR_EXACT.has(lower)) return false;
+  if (/^(저자\s*(정보|미상|미확인)|editorial\s+board|anonymous|unknown)/i.test(lower)) return false;
+  if (/^\d+$/.test(name)) return false;
+  if (/[!@#$%^&*+=[\]{}<>?]/.test(name)) return false;
+  if (AFFILIATION_OR_ROLE_RE.test(name)) return false;
+  if (!/[가-힣a-zA-Z\u3040-\u30ff\u4e00-\u9faf]/.test(name)) return false;
+  return true;
+}
+
+function sanitizeVerifiedAuthors(rawList: Array<string | null | undefined>, maxItems = 20): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of rawList) {
+    if (!item) continue;
+    const cleaned = cleanAuthorToken(item);
+    if (!isValidAuthorName(cleaned)) continue;
+    const key = cleaned.toLowerCase().replace(/\s+/g, ' ');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function formatCrossrefAuthorName(author: {
+  given?: string;
+  family?: string;
+  name?: string;
+  literal?: string;
+}): string {
+  if (author.literal && author.literal.trim()) return cleanAuthorToken(author.literal);
+  if (author.name && author.name.trim()) return cleanAuthorToken(author.name);
+  const given = cleanAuthorToken(author.given || '');
+  const family = cleanAuthorToken(author.family || '');
+  if (!given && !family) return '';
+  if (!given) return family;
+  if (!family) return given;
+  const bothCjkOrHangul =
+    /^[가-힣\u4e00-\u9faf\s]+$/.test(family) && /^[가-힣\u4e00-\u9faf\s]+$/.test(given);
+  return bothCjkOrHangul ? `${family}${given}` : `${given} ${family}`;
+}
+
+function splitLibraryAuthors(raw: string): string[] {
+  const cleaned = stripTags(String(raw || '')).trim();
+  if (!cleaned) return [];
+  const primaryParts = cleaned
+    .split(/[;/|\n]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const out: string[] = [];
+  for (const part of primaryParts) {
+    const commaParts = part.split(',').map((c) => c.trim()).filter(Boolean);
+    if (commaParts.length === 2) {
+      const [first, second] = commaParts;
+      // Preserve Western "Last, First" single author (e.g. "Kim, Min-Su")
+      const looksLikeSingleWestern =
+        /^[A-Za-z][A-Za-z\s'-]{0,25}$/.test(first) &&
+        /^[A-Za-z][A-Za-z.\s'-]{0,30}$/.test(second) &&
+        !first.includes(' ') &&
+        second.split(/\s+/).length <= 3;
+      if (looksLikeSingleWestern) {
+        out.push(`${second} ${first}`.trim());
+        continue;
+      }
+    }
+    out.push(...commaParts);
+  }
+  return out;
+}
+
+const INVALID_JOURNAL_EXACT = new Set([
+  '학술지 미상',
+  '미상',
+  'unknown',
+  'unknown journal',
+  'n/a',
+  'none',
+  '국회도서관 등재 자료',
+  '국립중앙도서관 소장 자료',
+  'dbpia 수록 학술지',
+]);
+
+function isNonArticleTitle(title: string): boolean {
+  const trimmed = title.trim();
+  if (trimmed.length < 3) return true;
+  if (trimmed === '제목 미상') return true;
+  const lower = trimmed.toLowerCase();
+  if (
+    /^(erratum|corrigendum|retraction|retracted|withdrawal|editorial|cover|front\s*matter|back\s*matter|table\s+of\s+contents|contents|author\s+index|subject\s+index|issue\s+information|title\s+page|masthead|acknowledg(?:e)?ments?|list\s+of\s+reviewers|book\s+review|reviewers?\s+list|call\s+for\s+papers|announcement)\b/i.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+  if (
+    /^(목차|판권지|표지|투고규정|투고안내|연구윤리|연구윤리규정|편집위원|편집위원회|편집규정|심사규정|회보|안내|서평|정오표|발간사|권두언|축사|초록집|학술대회\s*안내|알림|공지)\b/.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isExcludedNonJournalSource(journalName: string, publisher: string): boolean {
+  const jTrim = journalName.trim();
+  if (!jTrim || jTrim.length < 2) return true;
+  const jLower = jTrim.toLowerCase();
+  if (INVALID_JOURNAL_EXACT.has(jLower)) return true;
+  const combined = `${jLower} ${(publisher || '').toLowerCase()}`;
+  const excludedMarkers = [
+    'arxiv',
+    'ssrn',
+    'biorxiv',
+    'medrxiv',
+    'chemrxiv',
+    'psyarxiv',
+    'socarxiv',
+    'techrxiv',
+    'authorea',
+    'zenodo',
+    'osf preprints',
+    'figshare',
+    'research square',
+    'preprints.org',
+    'philpapers',
+    'working paper',
+    'preprint',
+    'institutional repository',
+    'hal open science',
+    'dissertation',
+    'master thesis',
+    'doctoral thesis',
+    '학위논문',
+    '석사학위',
+    '박사학위',
+    '석사논문',
+    '박사논문',
+    '미발표',
+    '유인물',
+  ];
+  return excludedMarkers.some((m) => combined.includes(m));
+}
+
+function findMatchedKoreanJournal(params: {
+  doi?: string;
+  issns?: string[];
+  journalName?: string;
+  publisher?: string;
+}) {
+  const doiLower = normalizeDoi(params.doi);
+  const issnSet = new Set((params.issns || []).map((s) => s.trim().toUpperCase()));
+  const jl = (params.journalName || '').toLowerCase();
+  const pl = (params.publisher || '').toLowerCase();
+  return KOREAN_YOUTH_JOURNALS.find((j) => {
+    if (doiLower && doiLower.startsWith(`${j.doiPrefix.toLowerCase()}/`)) return true;
+    if (j.issn && issnSet.has(j.issn.toUpperCase())) return true;
+    return (
+      (jl && jl.includes(j.nameKo)) ||
+      (jl && jl.includes(j.nameEn.toLowerCase())) ||
+      (j.publisherEn && pl && pl.includes(j.publisherEn.toLowerCase()))
+    );
+  });
+}
+
+function checkAuthorsOverlap(authorsA: string[], authorsB: string[]): boolean {
+  if (authorsA.length === 0 || authorsB.length === 0) return false;
+  const extractTokens = (list: string[]) =>
+    new Set(
+      list
+        .flatMap((n) => n.toLowerCase().replace(/[^a-z가-힣\s]/g, ' ').split(/\s+/))
+        .filter((t) => t.length >= 2)
+    );
+  const tokensA = extractTokens(authorsA);
+  const tokensB = extractTokens(authorsB);
+  for (const t of tokensA) {
+    if (tokensB.has(t)) return true;
+  }
+  return false;
+}
+
+function isCrossrefRetracted(crItem: CrossrefWorkItem | null | undefined): boolean {
+  if (!crItem) return false;
+  const updates = Array.isArray(crItem['update-to']) ? crItem['update-to'] : [];
+  if (updates.some((u) => /retract|withdraw/i.test(String(u.type || u.label || '')))) {
+    return true;
+  }
+  const rel = crItem.relation as Record<string, unknown> | undefined;
+  if (rel && Array.isArray(rel['is-retracted-by']) && rel['is-retracted-by'].length > 0) {
+    return true;
+  }
+  return false;
+}
+
+interface VerifiedJournalCheckResult {
+  ok: boolean;
+  reason: string;
+  doi: string;
+  issns: string[];
+  verifiedAuthors: string[];
+  authorSource: 'crossref' | 'openalex' | 'cross_checked';
+  authorCrossChecked: boolean;
+  verificationBasis: string;
+  journalName: string;
+  isAccreditedJournal: boolean;
+}
+
+function verifyAccreditedJournalRecord(params: {
+  sourceKind: 'openalex' | 'crossref';
+  title: string;
+  doi?: string | null;
+  journalName?: string | null;
+  publisher?: string | null;
+  issns?: string[];
+  openAlexWork?: OpenAlexWork | null;
+  crossrefItem?: CrossrefWorkItem | null;
+}): VerifiedJournalCheckResult {
+  const fail = (reason: string): VerifiedJournalCheckResult => ({
+    ok: false,
+    reason,
+    doi: '',
+    issns: [],
+    verifiedAuthors: [],
+    authorSource: params.sourceKind,
+    authorCrossChecked: false,
+    verificationBasis: '',
+    journalName: '',
+    isAccreditedJournal: false,
+  });
+
+  const cleanTitle = stripTags(params.title || '').trim();
+  if (isNonArticleTitle(cleanTitle)) return fail('non_article_title');
+
+  const doiClean = normalizeDoi(params.doi || params.crossrefItem?.DOI || params.openAlexWork?.doi);
+  if (!isValidDoi(doiClean)) return fail('missing_or_invalid_doi');
+
+  const oaWork = params.openAlexWork;
+  const crItem = params.crossrefItem;
+
+  // Type & retraction strict checks
+  if (oaWork) {
+    if (oaWork.is_retracted === true) return fail('retracted_work');
+    if (oaWork.type && oaWork.type !== 'article') return fail('non_article_type');
+    const sourceType = oaWork.primary_location?.source?.type;
+    if (sourceType && sourceType !== 'journal') return fail('non_journal_source_type');
+    if (!sourceType && !crItem) return fail('unverified_source_type');
+  }
+  if (crItem) {
+    if (isCrossrefRetracted(crItem)) return fail('retracted_work');
+    if (crItem.type && crItem.type !== 'journal-article') return fail('non_journal_article_type');
+  } else if (params.sourceKind === 'crossref') {
+    return fail('missing_crossref_item');
+  }
+
+  // Real journal name check (do NOT fall back to publisher or placeholder)
+  const rawJournalName = stripTags(
+    String(
+      oaWork?.primary_location?.source?.display_name ||
+        crItem?.['container-title']?.[0] ||
+        params.journalName ||
+        ''
+    )
+  ).trim();
+  const rawPublisher = stripTags(
+    String(
+      oaWork?.primary_location?.source?.host_organization_name ||
+        crItem?.publisher ||
+        params.publisher ||
+        ''
+    )
+  ).trim();
+
+  if (!rawJournalName || isExcludedNonJournalSource(rawJournalName, rawPublisher)) {
+    return fail('excluded_or_missing_journal');
+  }
+
+  // Valid ISSN or verified Korean Youth Studies KCI journal registry match
+  const combinedIssns = Array.from(
+    new Set(
+      [
+        ...(params.issns || []),
+        ...(oaWork?.primary_location?.source?.issn || []),
+        ...(oaWork?.primary_location?.source?.issn_l ? [oaWork.primary_location.source.issn_l] : []),
+        ...(crItem?.ISSN || []),
+      ]
+        .map((s) => String(s || '').trim().toUpperCase())
+        .filter((s) => isValidIssn(s))
+    )
+  );
+  const matchedKorean = findMatchedKoreanJournal({
+    doi: doiClean,
+    issns: combinedIssns,
+    journalName: rawJournalName,
+    publisher: rawPublisher,
+  });
+
+  if (combinedIssns.length === 0 && !matchedKorean) {
+    return fail('missing_issn_and_not_registered_journal');
+  }
+
+  // Strict author verification: Crossref publisher-registered authors take priority
+  const crAuthors = sanitizeVerifiedAuthors(
+    (crItem?.author || []).map((a) => formatCrossrefAuthorName(a)),
+    20
+  );
+  const oaAuthors = sanitizeVerifiedAuthors(
+    (oaWork?.authorships || []).map((a) => a.author?.display_name || ''),
+    20
+  );
+
+  let verifiedAuthors: string[] = [];
+  let authorSource: 'crossref' | 'openalex' | 'cross_checked' = params.sourceKind;
+  let authorCrossChecked = false;
+
+  if (crAuthors.length > 0 && oaAuthors.length > 0) {
+    verifiedAuthors = crAuthors;
+    authorCrossChecked = checkAuthorsOverlap(crAuthors, oaAuthors);
+    authorSource = authorCrossChecked ? 'cross_checked' : 'crossref';
+  } else if (crAuthors.length > 0) {
+    verifiedAuthors = crAuthors;
+    authorSource = 'crossref';
+  } else if (oaAuthors.length > 0) {
+    verifiedAuthors = oaAuthors;
+    authorSource = 'openalex';
+  } else {
+    return fail('no_verified_authors');
+  }
+
+  const finalIssns =
+    combinedIssns.length > 0 ? combinedIssns : matchedKorean?.issn ? [matchedKorean.issn] : [];
+  const basisParts = ['DOI 검증', '학술지 논문(journal-article)'];
+  if (matchedKorean) {
+    basisParts.push(`KCI 등록지(${matchedKorean.nameKo})`);
+  } else if (oaWork?.primary_location?.source?.is_in_doaj) {
+    basisParts.push('DOAJ 등재지');
+  }
+  if (finalIssns.length > 0) {
+    basisParts.push(`ISSN ${finalIssns[0]}`);
+  }
+  if (authorCrossChecked) {
+    basisParts.push('저자 교차검증 완료');
+  }
+
+  return {
+    ok: true,
+    reason: 'verified',
+    doi: doiClean,
+    issns: finalIssns,
+    verifiedAuthors,
+    authorSource,
+    authorCrossChecked,
+    verificationBasis: basisParts.join(' · '),
+    journalName: rawJournalName.slice(0, 200),
+    isAccreditedJournal: true,
+  };
 }
 
 function makeSafePaperId(openAlexId: string, doi: string, title: string): string {
@@ -1500,6 +1934,8 @@ function mapGeminiErrorMessage(err: unknown): { status: number; message: string 
 interface OpenAlexWork {
   id?: string;
   doi?: string | null;
+  type?: string | null;
+  is_retracted?: boolean;
   title?: string | null;
   display_name?: string | null;
   publication_date?: string | null;
@@ -1511,9 +1947,13 @@ interface OpenAlexWork {
     landing_page_url?: string | null;
     source?: {
       display_name?: string | null;
+      type?: string | null;
       country_code?: string | null;
       host_organization_name?: string | null;
       issn?: string[] | null;
+      issn_l?: string | null;
+      is_in_doaj?: boolean;
+      is_core?: boolean;
     } | null;
   } | null;
   authorships?: Array<{
@@ -1560,14 +2000,18 @@ async function fetchOpenAlexWorks(params: {
 interface CrossrefWorkItem {
   DOI?: string;
   URL?: string;
+  type?: string;
   title?: string[];
   'container-title'?: string[];
   publisher?: string;
   ISSN?: string[];
+  relation?: Record<string, unknown>;
+  'update-to'?: Array<{ type?: string; label?: string }>;
   author?: Array<{
     given?: string;
     family?: string;
     name?: string;
+    literal?: string;
     affiliation?: Array<{ name?: string }>;
   }>;
   abstract?: string;
@@ -1705,22 +2149,23 @@ function normalizeCrossrefCandidate(
   const title = stripTags(String(crItem.title?.[0] || '')).slice(0, 300);
   if (!title || title.length < 3) return null;
 
-  const doiClean = normalizeDoi(crItem.DOI);
-  const authors = (crItem.author || [])
-    .map((a) => a.name || [a.family, a.given].filter(Boolean).join(' ').trim())
-    .filter(Boolean)
-    .slice(0, 20);
-  if (authors.length === 0) authors.push('저자 정보 확인 중');
+  const verification = verifyAccreditedJournalRecord({
+    sourceKind: 'crossref',
+    title,
+    doi: crItem.DOI,
+    journalName: crItem['container-title']?.[0] || '',
+    publisher: crItem.publisher || '',
+    issns: crItem.ISSN || [],
+    crossrefItem: crItem,
+  });
+  if (!verification.ok) return null;
 
-  const journalName = stripTags(String(crItem['container-title']?.[0] || crItem.publisher || '학술지 미상')).slice(
-    0,
-    200
-  );
+  const doiClean = verification.doi;
+  const authors = verification.verifiedAuthors;
+  const journalName = verification.journalName;
   const publisher = stripTags(String(crItem.publisher || ''));
-  const publicationDate = (formatCrossrefDate(crItem) || fallbackDate || new Date().toISOString().slice(0, 10)).slice(
-    0,
-    20
-  );
+  const publicationDate = (formatCrossrefDate(crItem) || fallbackDate || '').slice(0, 20);
+  if (!publicationDate) return null;
   const abstract = crItem.abstract ? stripTags(crItem.abstract).slice(0, 8000) : '';
   const language = (crItem.language || (/[가-힣]/.test(title) ? 'ko' : 'en')).slice(0, 20);
   const affiliations = (crItem.author || [])
@@ -1734,7 +2179,7 @@ function normalizeCrossrefCandidate(
     publisher,
     abstract,
     doi: doiClean,
-    issns: crItem.ISSN || [],
+    issns: verification.issns,
     institutions: affiliations,
   });
 
@@ -1749,7 +2194,8 @@ function normalizeCrossrefCandidate(
     )
   ).slice(0, 12);
 
-  const paperUrl = (crItem.URL || (doiClean ? `https://doi.org/${doiClean}` : '')).slice(0, 500);
+  const rawCrUrl = crItem.URL || '';
+  const paperUrl = (isTrustedHttpUrl(rawCrUrl) ? rawCrUrl : `https://doi.org/${doiClean}`).slice(0, 500);
 
   return {
     paperId: makeSafePaperId('', doiClean, title),
@@ -1803,12 +2249,14 @@ async function handleCollectPapers(req: Request, res: Response) {
 
   let openAlexCalls = 0;
   let crossrefCalls = 0;
+  let droppedUnverifiedCount = 0;
   const collectionErrors: string[] = [];
 
   const oaCandidateMap = new Map<string, { work: OpenAlexWork; hintCategory: YouthResearchCategory }>();
   const crDirectCandidates: Array<{ item: CrossrefWorkItem; hintCategory: YouthResearchCategory }> = [];
 
-  // 1. OpenAlex queries: 6 category English queries + all 30 Korean keywords (grouped by 6 categories)
+  // 1. OpenAlex queries: strictly accredited journal articles (type:article, is_retracted:false, journal source, has DOI)
+  const oaStrictFilter = 'type:article,is_retracted:false,primary_location.source.type:journal,has_doi:true';
   let openAlexBudgetExhausted = false;
   let consecutiveOpenAlexErrors = 0;
   for (let idx = 0; idx < CATEGORY_QUERIES.length; idx += 1) {
@@ -1820,7 +2268,7 @@ async function handleCollectPapers(req: Request, res: Response) {
     try {
       openAlexCalls += 1;
       const koResults = await fetchOpenAlexWorks({
-        filter: `from_publication_date:${fromDate},to_publication_date:${toDate},default.search:${fullKoQuery}`,
+        filter: `from_publication_date:${fromDate},to_publication_date:${toDate},${oaStrictFilter},default.search:${fullKoQuery}`,
         page: 1,
         perPage: Math.min(perCategoryLimit + 2, 6),
       });
@@ -1850,7 +2298,7 @@ async function handleCollectPapers(req: Request, res: Response) {
     try {
       openAlexCalls += 1;
       const enResults = await fetchOpenAlexWorks({
-        filter: `from_publication_date:${fromDate},to_publication_date:${toDate},title_and_abstract.search:${cfg.enQuery}`,
+        filter: `from_publication_date:${fromDate},to_publication_date:${toDate},${oaStrictFilter},title_and_abstract.search:${cfg.enQuery}`,
         page: 1,
         perPage: Math.min(perCategoryLimit + 1, 5),
       });
@@ -1876,13 +2324,13 @@ async function handleCollectPapers(req: Request, res: Response) {
     }
   }
 
-  // 2. Crossref direct domestic Korean Youth Studies Journals (6 KCI journals indexed in Crossref)
+  // 2. Crossref direct domestic Korean Youth Studies Journals (6 KCI journals indexed in Crossref, journal-article only)
   const journalRows = lookbackMonths >= 36 ? 8 : 5;
   const crJournalResults = await runInBatches(KOREAN_YOUTH_JOURNALS, 3, async (j) => {
     crossrefCalls += 1;
     const url =
       `https://api.crossref.org/prefixes/${j.doiPrefix}/works` +
-      `?filter=${encodeURIComponent(`from-pub-date:${fromDate},until-pub-date:${toDate}`)}` +
+      `?filter=${encodeURIComponent(`type:journal-article,from-pub-date:${fromDate},until-pub-date:${toDate}`)}` +
       `&sort=published&order=desc&rows=${journalRows}&mailto=schaum@mju.ac.kr`;
     const items = await fetchCrossrefWorksByUrl(url);
     return items.map((item) => ({
@@ -1893,14 +2341,14 @@ async function handleCollectPapers(req: Request, res: Response) {
     }));
   });
 
-  // 3. Crossref direct overseas 8 keyword queries
+  // 3. Crossref direct overseas 8 keyword queries (journal-article only)
   const overseasPool = [...OVERSEAS_ENGLISH_KEYWORDS];
   const crOverseasResults = await runInBatches(overseasPool, 4, async (kw) => {
     crossrefCalls += 1;
     const url =
       `https://api.crossref.org/works` +
       `?query.title=${encodeURIComponent(`"${kw}"`)}` +
-      `&filter=${encodeURIComponent(`from-pub-date:${fromDate},until-pub-date:${toDate}`)}` +
+      `&filter=${encodeURIComponent(`type:journal-article,from-pub-date:${fromDate},until-pub-date:${toDate}`)}` +
       `&sort=relevance&rows=5&mailto=schaum@mju.ac.kr`;
     const items = await fetchCrossrefWorksByUrl(url);
     return items
@@ -1923,7 +2371,7 @@ async function handleCollectPapers(req: Request, res: Response) {
     const normTitle = normalizeText(title);
     const pubYear = pubDate.slice(0, 4);
     const authorYearKey =
-      firstAuthor && firstAuthor !== '저자 정보 확인 중' && pubYear
+      firstAuthor && isValidAuthorName(firstAuthor) && pubYear
         ? `${normalizeText(firstAuthor)}_${pubYear}_${normTitle.slice(0, 18)}`
         : '';
 
@@ -1940,42 +2388,33 @@ async function handleCollectPapers(req: Request, res: Response) {
     return false;
   };
 
-  // Convert & enrich OpenAlex candidates
+  // Convert, cross-check against Crossref, & strictly verify OpenAlex candidates
   const oaCandidatesList = Array.from(oaCandidateMap.values()).slice(0, maxFreshLimit);
-  const enrichedOaPapers: CollectedPaperDraft[] = await Promise.all(
-    oaCandidatesList.map(async ({ work, hintCategory }) => {
+  const rawEnrichedOa = await Promise.all(
+    oaCandidatesList.map(async ({ work, hintCategory }): Promise<CollectedPaperDraft | null> => {
       const doiClean = normalizeDoi(work.doi);
       let crItem: CrossrefWorkItem | null = null;
-      if (doiClean) {
+      if (isValidDoi(doiClean)) {
         crossrefCalls += 1;
         crItem = await fetchCrossrefByDoi(doiClean);
       }
 
-      const title = (
-        work.title ||
-        work.display_name ||
-        crItem?.title?.[0] ||
-        '제목 미상'
-      )
-        .trim()
-        .slice(0, 300);
+      const rawTitle = stripTags(String(work.title || work.display_name || crItem?.title?.[0] || '')).trim();
+      const verification = verifyAccreditedJournalRecord({
+        sourceKind: 'openalex',
+        title: rawTitle,
+        doi: doiClean,
+        openAlexWork: work,
+        crossrefItem: crItem,
+      });
+      if (!verification.ok) {
+        droppedUnverifiedCount += 1;
+        return null;
+      }
 
-      const oaAuthors = (work.authorships || [])
-        .map((a) => a.author?.display_name?.trim())
-        .filter((n): n is string => Boolean(n));
-      const crAuthors = (crItem?.author || [])
-        .map((a) => a.name || [a.family, a.given].filter(Boolean).join(' ').trim())
-        .filter(Boolean);
-      const authors = (oaAuthors.length > 0 ? oaAuthors : crAuthors).slice(0, 20);
-      if (authors.length === 0) authors.push('저자 정보 확인 중');
-
-      const journalName = (
-        work.primary_location?.source?.display_name ||
-        crItem?.['container-title']?.[0] ||
-        '학술지 미상'
-      )
-        .trim()
-        .slice(0, 200);
+      const title = rawTitle.slice(0, 300);
+      const authors = verification.verifiedAuthors;
+      const journalName = verification.journalName;
 
       const publisher = (
         work.primary_location?.source?.host_organization_name ||
@@ -1986,8 +2425,12 @@ async function handleCollectPapers(req: Request, res: Response) {
       const publicationDate = (
         work.publication_date ||
         formatCrossrefDate(crItem || {}) ||
-        toDate
+        ''
       ).slice(0, 20);
+      if (!publicationDate) {
+        droppedUnverifiedCount += 1;
+        return null;
+      }
 
       const oaAbstract = reconstructInvertedAbstract(work.abstract_inverted_index);
       const crAbstract = crItem?.abstract ? stripTags(crItem.abstract) : '';
@@ -2012,10 +2455,6 @@ async function handleCollectPapers(req: Request, res: Response) {
         ) || []),
         ...(crItem?.author?.flatMap((a) => (a.affiliation || []).map((af) => af.name || '').filter(Boolean)) || []),
       ];
-      const issns = [
-        ...(work.primary_location?.source?.issn || []),
-        ...(crItem?.ISSN || []),
-      ];
 
       const regionInfo = classifyPaperRegion({
         language,
@@ -2023,8 +2462,8 @@ async function handleCollectPapers(req: Request, res: Response) {
         journalName,
         publisher,
         abstract,
-        doi: doiClean,
-        issns,
+        doi: verification.doi,
+        issns: verification.issns,
         countryCodes,
         institutions,
       });
@@ -2037,16 +2476,17 @@ async function handleCollectPapers(req: Request, res: Response) {
       ).slice(0, 12) as string[];
 
       const openAlexId = (work.id || '').slice(0, 160);
-      const crossrefId = (crItem?.DOI || doiClean || '').slice(0, 200);
-      const paperUrl = (
-        work.open_access?.oa_url ||
-        work.primary_location?.landing_page_url ||
-        crItem?.URL ||
-        (doiClean ? `https://doi.org/${doiClean}` : openAlexId)
-      ).slice(0, 500);
+      const crossrefId = (crItem?.DOI || verification.doi).slice(0, 200);
+      const urlCandidate = [
+        work.open_access?.oa_url,
+        work.primary_location?.landing_page_url,
+        crItem?.URL,
+        `https://doi.org/${verification.doi}`,
+      ].find((u) => isTrustedHttpUrl(u));
+      const paperUrl = String(urlCandidate || `https://doi.org/${verification.doi}`).slice(0, 500);
 
       return {
-        paperId: makeSafePaperId(openAlexId, doiClean, title),
+        paperId: makeSafePaperId(openAlexId, verification.doi, title),
         title,
         authors,
         journalName,
@@ -2055,7 +2495,7 @@ async function handleCollectPapers(req: Request, res: Response) {
         region: regionInfo.region,
         abstract,
         keywords,
-        doi: doiClean.slice(0, 200),
+        doi: verification.doi.slice(0, 200),
         openAlexId,
         crossrefId,
         paperUrl,
@@ -2066,12 +2506,18 @@ async function handleCollectPapers(req: Request, res: Response) {
       };
     })
   );
+  const enrichedOaPapers: CollectedPaperDraft[] = rawEnrichedOa.filter(
+    (p): p is CollectedPaperDraft => p !== null
+  );
 
   // Convert Crossref direct candidates
   const directCrDrafts: CollectedPaperDraft[] = [];
   for (const { item, hintCategory } of crDirectCandidates) {
     const draft = normalizeCrossrefCandidate(item, hintCategory, toDate);
-    if (!draft) continue;
+    if (!draft) {
+      droppedUnverifiedCount += 1;
+      continue;
+    }
     if (draft.publicationDate < fromDate || draft.publicationDate > toDate) continue;
     directCrDrafts.push(draft);
   }
@@ -2160,6 +2606,7 @@ async function handleCollectPapers(req: Request, res: Response) {
       collectedCount: dedupedDrafts.length,
       domesticCount,
       internationalCount,
+      droppedUnverifiedCount,
       openAlexCalls,
       crossrefCalls,
       collectionErrors: collectionErrors.slice(0, 25),
@@ -2186,6 +2633,7 @@ async function searchGlobalOpenAlexAndCrossref(params: {
 
   let openAlexStatus: 'connected' | 'rate_limited_429' | 'error' = 'connected';
   let openAlexNote = '';
+  let droppedUnverifiedCount = 0;
   const items: Array<{
     paperId: string;
     title: string;
@@ -2200,14 +2648,27 @@ async function searchGlobalOpenAlexAndCrossref(params: {
     doi: string;
     paperUrl: string;
     source: string;
+    issns: string[];
+    verificationBasis: string;
+    authorSource: 'crossref' | 'openalex' | 'cross_checked';
+    authorCrossChecked: boolean;
+    isAccreditedJournal: boolean;
   }> = [];
 
   const seenDoi = new Set<string>();
   const seenTitle = new Set<string>();
 
-  // 1. Try OpenAlex first
+  // 1. Try OpenAlex first (strictly accredited journal articles with DOI)
   try {
-    const filterParts = [`from_publication_date:${fromDate}`, `to_publication_date:${toDate}`, `default.search:${cleanQuery}`];
+    const filterParts = [
+      `from_publication_date:${fromDate}`,
+      `to_publication_date:${toDate}`,
+      'type:article',
+      'is_retracted:false',
+      'primary_location.source.type:journal',
+      'has_doi:true',
+      `default.search:${cleanQuery}`,
+    ];
     if (regionScope === 'domestic' && /[가-힣]/.test(cleanQuery)) {
       filterParts.push('language:ko');
     }
@@ -2217,16 +2678,38 @@ async function searchGlobalOpenAlexAndCrossref(params: {
       perPage: Math.min(limit, 8),
     });
 
-    for (const work of oaWorks) {
-      const title = (work.title || work.display_name || '').trim();
-      if (!title) continue;
+    const enrichedOa = await runInBatches(oaWorks, 4, async (work) => {
       const doiClean = normalizeDoi(work.doi);
-      const normT = normalizeText(title);
-      if ((doiClean && seenDoi.has(doiClean)) || seenTitle.has(normT)) continue;
+      const crItem = isValidDoi(doiClean) ? await fetchCrossrefByDoi(doiClean) : null;
+      return { work, crItem };
+    });
 
-      const journalName = work.primary_location?.source?.display_name || '학술지 미상';
-      const publisher = work.primary_location?.source?.host_organization_name || '';
-      const language = work.language || (/[가-힣]/.test(title) ? 'ko' : 'en');
+    for (const { work, crItem } of enrichedOa) {
+      const title = stripTags(String(work.title || work.display_name || crItem?.title?.[0] || '')).trim();
+      if (!title) {
+        droppedUnverifiedCount += 1;
+        continue;
+      }
+      const verification = verifyAccreditedJournalRecord({
+        sourceKind: 'openalex',
+        title,
+        doi: work.doi,
+        openAlexWork: work,
+        crossrefItem: crItem,
+      });
+      if (!verification.ok) {
+        droppedUnverifiedCount += 1;
+        continue;
+      }
+
+      const normT = normalizeText(title);
+      if (seenDoi.has(verification.doi) || seenTitle.has(normT)) continue;
+
+      const journalName = verification.journalName;
+      const publisher = stripTags(
+        String(work.primary_location?.source?.host_organization_name || crItem?.publisher || '')
+      );
+      const language = work.language || crItem?.language || (/[가-힣]/.test(title) ? 'ko' : 'en');
       const countryCodes = [
         ...(work.primary_location?.source?.country_code ? [work.primary_location.source.country_code] : []),
         ...(work.authorships?.flatMap((a) => [
@@ -2234,47 +2717,54 @@ async function searchGlobalOpenAlexAndCrossref(params: {
           ...((a.institutions || []).map((i) => i.country_code || '').filter(Boolean)),
         ]) || []),
       ];
-      const institutions =
-        work.authorships?.flatMap((a) =>
+      const institutions = [
+        ...(work.authorships?.flatMap((a) =>
           (a.institutions || []).map((i) => i.display_name || '').filter(Boolean)
-        ) || [];
+        ) || []),
+        ...(crItem?.author?.flatMap((a) => (a.affiliation || []).map((af) => af.name || '').filter(Boolean)) || []),
+      ];
 
       const regionInfo = classifyPaperRegion({
         language,
         title,
         journalName,
         publisher,
-        doi: doiClean,
-        issns: work.primary_location?.source?.issn || [],
+        doi: verification.doi,
+        issns: verification.issns,
         countryCodes,
         institutions,
       });
 
       if (regionScope !== 'all' && regionInfo.region !== regionScope) continue;
-      if (doiClean) seenDoi.add(doiClean);
+      seenDoi.add(verification.doi);
       seenTitle.add(normT);
 
+      const urlCandidate = [
+        work.open_access?.oa_url,
+        work.primary_location?.landing_page_url,
+        crItem?.URL,
+        `https://doi.org/${verification.doi}`,
+      ].find((u) => isTrustedHttpUrl(u));
+
       items.push({
-        paperId: makeSafePaperId(work.id || '', doiClean, title),
+        paperId: makeSafePaperId(work.id || '', verification.doi, title),
         title: title.slice(0, 280),
-        authors:
-          (work.authorships || [])
-            .map((a) => a.author?.display_name?.trim())
-            .filter((n): n is string => Boolean(n))
-            .slice(0, 8) || ['저자 정보 미제공'],
+        authors: verification.verifiedAuthors.slice(0, 8),
         journalName,
         publisher,
-        publicationDate: work.publication_date || '',
+        publicationDate: work.publication_date || formatCrossrefDate(crItem || {}) || '',
         language,
         country: regionInfo.country,
         region: regionInfo.region,
         regionReason: regionInfo.reason,
-        doi: doiClean,
-        paperUrl:
-          work.open_access?.oa_url ||
-          work.primary_location?.landing_page_url ||
-          (doiClean ? `https://doi.org/${doiClean}` : work.id || ''),
-        source: 'OpenAlex',
+        doi: verification.doi,
+        paperUrl: String(urlCandidate || `https://doi.org/${verification.doi}`).slice(0, 500),
+        source: crItem ? 'OpenAlex + Crossref' : 'OpenAlex',
+        issns: verification.issns,
+        verificationBasis: verification.verificationBasis,
+        authorSource: verification.authorSource,
+        authorCrossChecked: verification.authorCrossChecked,
+        isAccreditedJournal: true,
       });
     }
   } catch (err) {
@@ -2289,14 +2779,14 @@ async function searchGlobalOpenAlexAndCrossref(params: {
     }
   }
 
-  // 2. Query Crossref (Domestic Korean journals if domestic/all, and keyword search for international/all)
+  // 2. Query Crossref (journal-article only)
   const crTargets: Promise<CrossrefWorkItem[]>[] = [];
   if (regionScope === 'domestic' || regionScope === 'all') {
     for (const j of KOREAN_YOUTH_JOURNALS.slice(0, 4)) {
       crTargets.push(
         fetchCrossrefWorksByUrl(
           `https://api.crossref.org/prefixes/${j.doiPrefix}/works?filter=${encodeURIComponent(
-            `from-pub-date:${fromDate},until-pub-date:${toDate}`
+            `type:journal-article,from-pub-date:${fromDate},until-pub-date:${toDate}`
           )}&sort=published&order=desc&rows=3&mailto=schaum@mju.ac.kr`
         )
       );
@@ -2307,7 +2797,7 @@ async function searchGlobalOpenAlexAndCrossref(params: {
     crTargets.push(
       fetchCrossrefWorksByUrl(
         `https://api.crossref.org/works?query.title=${encodeURIComponent(queryTerm)}&filter=${encodeURIComponent(
-          `from-pub-date:${fromDate},until-pub-date:${toDate}`
+          `type:journal-article,from-pub-date:${fromDate},until-pub-date:${toDate}`
         )}&sort=relevance&rows=5&mailto=schaum@mju.ac.kr`
       )
     );
@@ -2317,15 +2807,31 @@ async function searchGlobalOpenAlexAndCrossref(params: {
   for (const batch of crBatches) {
     for (const cr of batch) {
       const title = stripTags(String(cr.title?.[0] || '')).slice(0, 280);
-      if (!title) continue;
-      const doiClean = normalizeDoi(cr.DOI);
+      if (!title) {
+        droppedUnverifiedCount += 1;
+        continue;
+      }
+      const verification = verifyAccreditedJournalRecord({
+        sourceKind: 'crossref',
+        title,
+        doi: cr.DOI,
+        journalName: cr['container-title']?.[0] || '',
+        publisher: cr.publisher || '',
+        issns: cr.ISSN || [],
+        crossrefItem: cr,
+      });
+      if (!verification.ok) {
+        droppedUnverifiedCount += 1;
+        continue;
+      }
+
       const normT = normalizeText(title);
-      if ((doiClean && seenDoi.has(doiClean)) || seenTitle.has(normT)) continue;
+      if (seenDoi.has(verification.doi) || seenTitle.has(normT)) continue;
 
       const pubDate = formatCrossrefDate(cr);
       if (pubDate && (pubDate < fromDate || pubDate > toDate)) continue;
 
-      const journalName = stripTags(String(cr['container-title']?.[0] || cr.publisher || '학술지 미상'));
+      const journalName = verification.journalName;
       const publisher = stripTags(String(cr.publisher || ''));
       const language = cr.language || (/[가-힣]/.test(title) ? 'ko' : 'en');
       const affiliations = (cr.author || [])
@@ -2338,24 +2844,23 @@ async function searchGlobalOpenAlexAndCrossref(params: {
         journalName,
         publisher,
         abstract: cr.abstract ? stripTags(cr.abstract) : '',
-        doi: doiClean,
-        issns: cr.ISSN || [],
+        doi: verification.doi,
+        issns: verification.issns,
         institutions: affiliations,
       });
 
       if (regionScope !== 'all' && regionInfo.region !== regionScope) continue;
-      if (doiClean) seenDoi.add(doiClean);
+      seenDoi.add(verification.doi);
       seenTitle.add(normT);
 
-      const authors = (cr.author || [])
-        .map((a) => a.name || [a.family, a.given].filter(Boolean).join(' ').trim())
-        .filter(Boolean)
-        .slice(0, 8);
+      const paperUrl = isTrustedHttpUrl(cr.URL)
+        ? String(cr.URL).slice(0, 500)
+        : `https://doi.org/${verification.doi}`;
 
       items.push({
-        paperId: makeSafePaperId('', doiClean, title),
+        paperId: makeSafePaperId('', verification.doi, title),
         title,
-        authors: authors.length > 0 ? authors : ['저자 정보 확인 중'],
+        authors: verification.verifiedAuthors.slice(0, 8),
         journalName,
         publisher,
         publicationDate: pubDate,
@@ -2363,9 +2868,14 @@ async function searchGlobalOpenAlexAndCrossref(params: {
         country: regionInfo.country,
         region: regionInfo.region,
         regionReason: regionInfo.reason,
-        doi: doiClean,
-        paperUrl: cr.URL || (doiClean ? `https://doi.org/${doiClean}` : ''),
+        doi: verification.doi,
+        paperUrl,
         source: 'Crossref',
+        issns: verification.issns,
+        verificationBasis: verification.verificationBasis,
+        authorSource: verification.authorSource,
+        authorCrossChecked: verification.authorCrossChecked,
+        isAccreditedJournal: true,
       });
     }
   }
@@ -2403,11 +2913,12 @@ async function searchGlobalOpenAlexAndCrossref(params: {
     totalReturned: limited.length,
     domesticCount,
     internationalCount,
+    droppedUnverifiedCount,
     papers: limited,
     message:
       limited.length > 0
-        ? `OpenAlex·Crossref 연계 조회 완료: 총 ${limited.length}건 (국내 ${domesticCount}건 · 해외 ${internationalCount}건 · 기간 ${fromDate}~${toDate})`
-        : openAlexNote || '해당 조건에 일치하는 공개 논문이 검색되지 않았습니다.',
+        ? `공인 학술지 검증 조회 완료: 총 ${limited.length}건 (국내 ${domesticCount}건 · 해외 ${internationalCount}건 · 미검증 제외 ${droppedUnverifiedCount}건 · 기간 ${fromDate}~${toDate})`
+        : openAlexNote || '해당 조건에 일치하는 공인 학술지 검증 논문이 검색되지 않았습니다.',
   };
 }
 
@@ -3005,42 +3516,75 @@ async function handleLegacyResearchSync(req: Request, res: Response) {
     const sanitizedPapers: SyncedPaperPayload[] = [];
     const seenTitleSet = new Set<string>();
 
+    const verifiedByUrl = new Map<string, GroundedPageMetadata>();
+    for (const vp of verifiedPages) {
+      if (isTrustedHttpUrl(vp.resolvedUrl)) {
+        verifiedByUrl.set(vp.resolvedUrl.trim(), vp);
+      }
+    }
+
     for (const item of parsed) {
-      const title = String(item.title || '').trim().slice(0, 150);
-      const normTitle = normalizeText(title);
-      if (!title || title.length < 2 || seenTitleSet.has(normTitle) || existingTitleSet.has(normTitle)) {
+      const candidateTitle = String(item.title || '').trim().slice(0, 150);
+      const normCandidateTitle = normalizeText(candidateTitle);
+      if (!candidateTitle || isNonArticleTitle(candidateTitle)) continue;
+
+      const candidateUrl = String(item.externalUrl || '').trim();
+      if (!isTrustedHttpUrl(candidateUrl)) continue;
+
+      // Strictly require matching a live verified source page (never trust unverified LLM prose)
+      const matchedPage =
+        verifiedByUrl.get(candidateUrl) ||
+        verifiedPages.find((vp) => {
+          const vpNorm = normalizeText(vp.metaTitle || vp.chunkTitle || '');
+          return (
+            isTrustedHttpUrl(vp.resolvedUrl) &&
+            vpNorm.length >= 6 &&
+            (vpNorm === normCandidateTitle ||
+              vpNorm.includes(normCandidateTitle) ||
+              normCandidateTitle.includes(vpNorm))
+          );
+        });
+      if (!matchedPage || !isTrustedHttpUrl(matchedPage.resolvedUrl)) continue;
+
+      // Require verified journal & verified citation_author metadata from live HTML page
+      const verifiedJournal = stripTags(matchedPage.journal || '').trim();
+      const verifiedAuthors = sanitizeVerifiedAuthors(matchedPage.authors || [], 12);
+      if (
+        !verifiedJournal ||
+        isExcludedNonJournalSource(verifiedJournal, '') ||
+        verifiedAuthors.length === 0
+      ) {
         continue;
       }
+
+      const finalTitle = stripTags(matchedPage.metaTitle || candidateTitle).trim().slice(0, 150);
+      const normTitle = normalizeText(finalTitle);
+      if (!finalTitle || isNonArticleTitle(finalTitle) || seenTitleSet.has(normTitle) || existingTitleSet.has(normTitle)) {
+        continue;
+      }
+
       const category = LEGACY_CATEGORIES.includes(item.category as LegacyTrendCategory)
         ? (item.category as LegacyTrendCategory)
         : '학술논문·방법론';
-      const rawPeriod = formatYearMonth(String(item.publishedPeriod || '')) || windowInfo.endYm;
+      const rawPeriod = formatYearMonth(matchedPage.publishedPeriod || String(item.publishedPeriod || '')) || windowInfo.endYm;
       const mIdx = parseMonthIndex(rawPeriod);
       if (mIdx !== null && mIdx < windowInfo.cutoffMonthIdx) continue;
 
-      let externalUrl = String(item.externalUrl || '').trim();
-      if (
-        !externalUrl ||
-        !externalUrl.startsWith('http') ||
-        externalUrl.includes('vertexaisearch.cloud.google.com')
-      ) {
-        externalUrl = `https://scholar.google.co.kr/scholar?q=${encodeURIComponent(title)}`;
-      }
-      externalUrl = externalUrl.slice(0, 500);
+      const externalUrl = matchedPage.resolvedUrl.trim().slice(0, 500);
       if (existingUrlSet.has(externalUrl)) continue;
 
-      const summary = String(item.summary || '').trim().slice(0, 5000);
+      const summary = String(matchedPage.abstractSnippet || item.summary || '').trim().slice(0, 5000);
       if (summary.length < 5) continue;
 
       seenTitleSet.add(normTitle);
       sanitizedPapers.push({
-        title,
+        title: finalTitle,
         category,
-        source: String(item.source || '구글 학술검색').trim().slice(0, 100),
+        source: verifiedJournal.slice(0, 100),
         publishedPeriod: rawPeriod.slice(0, 30),
         externalUrl,
         summary,
-        keyTakeaway: String(item.keyTakeaway || '').trim().slice(0, 500),
+        keyTakeaway: `${verifiedAuthors.slice(0, 3).join(', ')} · ${verifiedJournal}`.slice(0, 500),
       });
       if (sanitizedPapers.length >= targetLimit) break;
     }

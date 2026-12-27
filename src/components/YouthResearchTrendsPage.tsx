@@ -20,7 +20,11 @@ import {
   collectAndAnalyzePapers,
   DbpiaSearchTestResult,
   getKstScheduleContext,
+  getPaperVerificationStatus,
   isSyncActivelyRunning,
+  isTrustedHttpUrl,
+  isValidDoi,
+  sanitizeVerifiedAuthors,
   testDbpiaPaperSearch,
 } from '../lib/youthPaperSync';
 import {
@@ -65,7 +69,7 @@ export function YouthResearchTrendsPage({
   const [regionFilter, setRegionFilter] = useState<'all' | 'domestic' | 'international'>('all');
   const [periodFilter, setPeriodFilter] = useState<'all' | '3m' | '6m' | '12m' | '60m'>('all');
   const [yearFilter, setYearFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'open_access'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'verified' | 'open_access'>('all');
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest' | 'cited'>('newest');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedPaper, setSelectedPaper] = useState<PaperRecord | null>(null);
@@ -129,6 +133,8 @@ export function YouthResearchTrendsPage({
 
     const abstractCount = papers.filter((p) => Boolean(p.abstract?.trim())).length;
     const openAccessCount = papers.filter((p) => p.openAccess).length;
+    const verifiedCount = papers.filter((p) => getPaperVerificationStatus(p).verified).length;
+    const unverifiedCount = papers.length - verifiedCount;
 
     const yearMap = new Map<string, number>();
     papers.forEach((p) => {
@@ -152,6 +158,8 @@ export function YouthResearchTrendsPage({
       internationalPct,
       abstractCount,
       openAccessCount,
+      verifiedCount,
+      unverifiedCount,
       yearBreakdown,
       categoryCounts,
     };
@@ -206,6 +214,7 @@ export function YouthResearchTrendsPage({
       }
       if (regionFilter !== 'all' && p.region !== regionFilter) return false;
       if (statusFilter === 'open_access' && !p.openAccess) return false;
+      if (statusFilter === 'verified' && !getPaperVerificationStatus(p).verified) return false;
       if (periodCutoffIso && (p.publicationDate || '') < periodCutoffIso) return false;
       if (yearFilter !== 'all' && !(p.publicationDate || '').startsWith(yearFilter)) {
         return false;
@@ -305,11 +314,17 @@ export function YouthResearchTrendsPage({
   };
 
   const handleCopyCitation = async (paper: PaperRecord) => {
-    const authorsText =
-      (paper.authors || []).length > 0 ? (paper.authors || []).join(', ') : '저자 미상';
+    const verifiedAuthors = sanitizeVerifiedAuthors(paper.authors || [], 20);
+    const authorsPart = verifiedAuthors.length > 0 ? `${verifiedAuthors.join(', ')} ` : '';
     const yearText = (paper.publicationDate || '').slice(0, 4) || '연도 미상';
-    const doiPart = paper.doi ? ` https://doi.org/${paper.doi}` : paper.paperUrl ? ` ${paper.paperUrl}` : '';
-    const citation = `${authorsText} (${yearText}). ${paper.title}. ${paper.journalName}.${doiPart}`;
+    const doiPart = isValidDoi(paper.doi)
+      ? ` https://doi.org/${paper.doi}`
+      : isTrustedHttpUrl(paper.paperUrl)
+        ? ` ${paper.paperUrl}`
+        : '';
+    const journalPart =
+      paper.journalName && !paper.journalName.includes('미상') ? ` ${paper.journalName}.` : '';
+    const citation = `${authorsPart}(${yearText}). ${paper.title}.${journalPart}${doiPart}`;
     try {
       await navigator.clipboard.writeText(citation);
       setCopiedPaperId(paper.paperId);
@@ -673,7 +688,12 @@ export function YouthResearchTrendsPage({
             >
               <p className="text-xs text-stone-600 leading-relaxed">
                 {researchSyncStatus?.koreanCoverageNotice ||
-                  '본 플랫폼은 공개 학술 메타데이터 API(OpenAlex · Crossref)를 통해 최근 12개월 논문을 자동 수집합니다. 국내 학술지의 국제 데이터베이스 색인 시차로 일부 최신 국내 논문이 누락될 수 있으므로, 필요한 경우 아래 구글 학술검색 바로가기로 함께 확인하시기 바랍니다.'}
+                  '본 플랫폼은 OpenAlex·Crossref에 등록된 공인 학술지 논문(DOI·ISSN 검증, 철회·프리프린트 제외, 저자 교차검증)만 수집합니다. PDF 파일은 직접 생성하지 않으며 공식 학술지·DOI 원문 페이지로만 연결합니다.'}
+                {dashboardStats.unverifiedCount > 0 && (
+                  <span className="block mt-1 text-amber-800 font-medium">
+                    참고: 기존 저장 논문 중 {dashboardStats.unverifiedCount}편은 DOI·저자·학술지 서지 재확인이 필요하여 개별 항목에 표시됩니다.
+                  </span>
+                )}
               </p>
             </NotionCallout>
           </section>
@@ -752,14 +772,15 @@ export function YouthResearchTrendsPage({
                 </select>
 
                 <select
-                  aria-label="자료 접근 필터"
+                  aria-label="검증 및 접근 필터"
                   value={statusFilter}
                   onChange={(e) =>
-                    setStatusFilter(e.target.value as 'all' | 'open_access')
+                    setStatusFilter(e.target.value as 'all' | 'verified' | 'open_access')
                   }
                   className="px-3 py-2 text-xs font-medium border border-stone-200 rounded-lg bg-white text-stone-700"
                 >
-                  <option value="all">접근 유형 전체</option>
+                  <option value="all">검증 · 접근 전체</option>
+                  <option value="verified">검증된 학술지 논문만</option>
                   <option value="open_access">오픈액세스만</option>
                 </select>
 
@@ -807,6 +828,7 @@ export function YouthResearchTrendsPage({
                 {selectedCategory !== '전체' && ` · 분야: ${selectedCategory}`}
                 {regionFilter !== 'all' &&
                   ` · 구분: ${regionFilter === 'domestic' ? '국내' : '해외'}`}
+                {statusFilter === 'verified' && ' · 검증된 학술지 논문만'}
                 {statusFilter === 'open_access' && ' · 오픈액세스'}
                 {periodFilter !== 'all' &&
                   ` · 기간: ${
@@ -869,11 +891,16 @@ export function YouthResearchTrendsPage({
               </div>
             ) : (
               filteredPapers.map((paper) => {
-                const primaryUrl =
-                  paper.paperUrl || (paper.doi ? `https://doi.org/${paper.doi}` : '');
+                const verification = getPaperVerificationStatus(paper);
+                const verifiedAuthors = sanitizeVerifiedAuthors(paper.authors || [], 25);
+                const primaryUrl = isTrustedHttpUrl(paper.paperUrl)
+                  ? paper.paperUrl
+                  : isValidDoi(paper.doi)
+                    ? `https://doi.org/${paper.doi}`
+                    : '';
                 const scholarUrl = buildGoogleScholarPaperUrl(
                   paper.title,
-                  paper.authors?.[0]
+                  verifiedAuthors[0]
                 );
                 return (
                   <article
@@ -897,6 +924,16 @@ export function YouthResearchTrendsPage({
                             <span className="text-emerald-700 font-medium">오픈액세스</span>
                           </>
                         )}
+                        <span aria-hidden="true">·</span>
+                        <span
+                          className={`font-medium ${
+                            verification.verified ? 'text-emerald-700' : 'text-amber-700'
+                          }`}
+                        >
+                          {verification.verified
+                            ? 'DOI·학술지 검증됨'
+                            : `재확인 필요 (${verification.issues.join(', ')})`}
+                        </span>
                       </div>
 
                       <span className="text-[11px] font-medium text-stone-500 tabular-nums">
@@ -916,8 +953,17 @@ export function YouthResearchTrendsPage({
                         </h2>
                       </button>
                       <p className="text-xs text-stone-600 mt-1">
-                        저자: {(paper.authors || []).slice(0, 6).join(', ')}
-                        {(paper.authors || []).length > 6 ? ' 외' : ''}
+                        저자:{' '}
+                        {verifiedAuthors.length > 0 ? (
+                          <>
+                            {verifiedAuthors.slice(0, 6).join(', ')}
+                            {verifiedAuthors.length > 6 ? ' 외' : ''}
+                          </>
+                        ) : (
+                          <span className="text-amber-700 font-medium">
+                            검증된 저자 정보 없음 (원문 페이지 확인 필요)
+                          </span>
+                        )}
                       </p>
                     </div>
 
@@ -1152,15 +1198,17 @@ export function YouthResearchTrendsPage({
                           저자: {item.authors.join(', ')}
                           {item.pages ? ` · p.${item.pages}` : ''}
                         </span>
-                        <a
-                          href={item.paperUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 font-semibold text-[#002968] hover:underline whitespace-nowrap shrink-0"
-                        >
-                          DBpia 원문 보기
-                          <ArrowUpRight className="w-3.5 h-3.5" />
-                        </a>
+                        {isTrustedHttpUrl(item.paperUrl) && (
+                          <a
+                            href={item.paperUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-semibold text-[#002968] hover:underline whitespace-nowrap shrink-0"
+                          >
+                            DBpia 원문 보기
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                          </a>
+                        )}
                       </div>
                     </article>
                   ))}
@@ -1299,23 +1347,24 @@ export function YouthResearchTrendsPage({
               </dl>
 
               <div className="flex flex-wrap items-center gap-3 text-xs">
-                {(selectedPaper.paperUrl || selectedPaper.doi) && (
+                {(isTrustedHttpUrl(selectedPaper.paperUrl) || isValidDoi(selectedPaper.doi)) && (
                   <a
                     href={
-                      selectedPaper.paperUrl ||
-                      `https://doi.org/${selectedPaper.doi}`
+                      isTrustedHttpUrl(selectedPaper.paperUrl)
+                        ? selectedPaper.paperUrl
+                        : `https://doi.org/${selectedPaper.doi}`
                     }
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 px-3 py-1.5 font-medium text-white bg-[#002968] hover:bg-[#001f4f] rounded-md"
                   >
-                    논문 원문 · DOI 확인
+                    공식 학술지 · DOI 원문 이동
                     <ArrowUpRight className="w-3.5 h-3.5" />
                   </a>
                 )}
                 <span className="inline-flex items-center gap-1 text-stone-500">
                   <BookOpen className="w-3.5 h-3.5" />
-                  수집 출처: {selectedPaper.source}
+                  PDF 직접 생성 미지원 · 공식 출처 링크만 제공
                 </span>
               </div>
             </div>

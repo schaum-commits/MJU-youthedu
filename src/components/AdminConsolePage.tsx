@@ -2648,7 +2648,7 @@ export function AdminConsolePage({
                       4단계: OpenAlex · Crossref 연결 고도화 실데이터 검색 테스트
                     </p>
                     <p className="text-[11px] text-stone-600 mt-0.5">
-                      학술지·출판사·기관·국가코드·DOI 접두어 기반 국내외 판정, 한국어 30개 확장 검색어, 초기 5년(60개월) 수집을 검증합니다.
+                      공인 학술지(DOI·ISSN/KCI·journal-article)·철회 여부 필터링 및 Crossref/OpenAlex 저자 교차검증, 국내외 판정을 실시간 점검합니다.
                     </p>
                   </div>
                 </div>
@@ -2771,9 +2771,21 @@ export function AdminConsolePage({
                                 {item.authors.join(', ')} · {item.journalName}
                                 {item.publisher ? ` (${item.publisher})` : ''} ·{' '}
                                 {item.publicationDate || '발행일 미상'} · {item.source}
+                                {item.authorSource
+                                  ? ` · 저자: ${
+                                      item.authorSource === 'cross_checked'
+                                        ? 'Crossref·OpenAlex 교차검증'
+                                        : item.authorSource === 'crossref'
+                                          ? 'Crossref 출판사 등록'
+                                          : 'OpenAlex'
+                                    }`
+                                  : ''}
                               </p>
                               <p className="text-[11px] text-emerald-900/90 truncate">
-                                판정 근거: {item.regionReason}
+                                {item.verificationBasis
+                                  ? `검증 근거: ${item.verificationBasis} · `
+                                  : ''}
+                                지역 판정: {item.regionReason}
                               </p>
                             </div>
                             {item.paperUrl && (
@@ -2884,14 +2896,16 @@ export function AdminConsolePage({
                                 {item.freeYn === 'Y' ? ' · 무료열람 가능' : ''}
                               </p>
                             </div>
-                            <a
-                              href={item.paperUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-[11px] font-semibold text-[#002968] hover:underline whitespace-nowrap shrink-0"
-                            >
-                              DBpia 원문
-                            </a>
+                            {/^https?:\/\//i.test(item.paperUrl || '') && (
+                              <a
+                                href={item.paperUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-[11px] font-semibold text-[#002968] hover:underline whitespace-nowrap shrink-0"
+                              >
+                                DBpia 원문
+                              </a>
+                            )}
                           </li>
                         ))}
                       </ul>
