@@ -254,6 +254,72 @@ export const YOUTH_RESEARCH_CATEGORIES = [
 
 export type YouthResearchCategory = (typeof YOUTH_RESEARCH_CATEGORIES)[number];
 
+export const PUBLICATION_STATUSES = [
+  '정식 게재 확인',
+  '온라인 선출판 확인',
+  '게재 확정(정식 권·호 배정 전)',
+  '프리프린트',
+  '학위논문',
+  '학술대회 발표자료',
+  '미출판 자료',
+  '게재 여부 미확인',
+] as const;
+
+export type PublicationStatus = (typeof PUBLICATION_STATUSES)[number];
+export type DoiCheckStatus = 'verified' | 'mismatch' | 'unreachable' | 'missing' | 'unverified';
+export type MetadataVerificationResult = 'verified' | 'partial' | 'failed' | 'pending';
+export type PdfSourceType = 'official_publisher' | 'official_repository' | 'none';
+
+export const PUBLICATION_STATUS_BADGE_MAP: Record<
+  PublicationStatus,
+  {
+    label: string;
+    group: 'formal' | 'online_first' | 'accepted' | 'unverified' | 'separate';
+    description: string;
+  }
+> = {
+  '정식 게재 확인': {
+    label: '확인 완료',
+    group: 'formal',
+    description: '공인 학술 데이터베이스(Crossref/OpenAlex/KCI)에서 DOI·학술지·권·호·저자 등 정식 게재 서지정보가 확인된 논문',
+  },
+  '온라인 선출판 확인': {
+    label: '온라인 선출판',
+    group: 'online_first',
+    description: '정식 권·호 배정 전 온라인으로 먼저 공개(Online First / Early View)된 학술지 논문',
+  },
+  '게재 확정(정식 권·호 배정 전)': {
+    label: '게재 확정',
+    group: 'accepted',
+    description: '학술지 게재가 확정되었으나 정식 권·호·페이지 배정 전인 논문',
+  },
+  '프리프린트': {
+    label: '프리프린트',
+    group: 'separate',
+    description: '동료심사 및 정식 학술지 게재 전 사전 공개 원고 (정식 게재 통계 제외)',
+  },
+  '학위논문': {
+    label: '학위논문',
+    group: 'separate',
+    description: '석사·박사 학위논문 자료 (정식 학술지 게재 통계 제외)',
+  },
+  '학술대회 발표자료': {
+    label: '학술대회 발표자료',
+    group: 'separate',
+    description: '학술대회 프로시딩·발표자료 (정식 학술지 게재 통계 제외)',
+  },
+  '미출판 자료': {
+    label: '미출판 자료',
+    group: 'separate',
+    description: '정식 출판 여부가 확인되지 않은 작업논문·미출판 원고 (정식 게재 통계 제외)',
+  },
+  '게재 여부 미확인': {
+    label: '검증 필요',
+    group: 'unverified',
+    description: 'DOI 연결 또는 학술지 서지정보 교차 확인이 완료되지 않은 자료 (정식 게재 통계 제외)',
+  },
+};
+
 export interface PaperRecord {
   paperId: string;
   title: string;
@@ -288,6 +354,20 @@ export interface PaperRecord {
   analysisError?: string;
   isPublished: boolean;
   aiAnalysisDate?: string;
+  volume?: string;
+  issue?: string;
+  pages?: string;
+  initialCollectionSource?: string;
+  officialJournalUrl?: string;
+  doiCheckStatus?: DoiCheckStatus;
+  doiCheckResult?: string;
+  metadataVerificationResult?: MetadataVerificationResult;
+  publicationStatus?: PublicationStatus;
+  lastVerifiedAt?: string;
+  officialPdfUrl?: string;
+  pdfSource?: string;
+  pdfSourceType?: PdfSourceType;
+  verificationFailureReason?: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }

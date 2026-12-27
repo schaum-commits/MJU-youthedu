@@ -278,6 +278,10 @@ service cloud.firestore {
           'researchMethod', 'researchTarget', 'researchFindings', 'researchLimitations',
           'practicalImplications', 'policyImplications', 'easySummary', 'analysisBasis',
           'analysisStatus', 'analysisError', 'isPublished', 'aiAnalysisDate',
+          'volume', 'issue', 'pages', 'initialCollectionSource', 'officialJournalUrl',
+          'doiCheckStatus', 'doiCheckResult', 'metadataVerificationResult',
+          'publicationStatus', 'lastVerifiedAt', 'officialPdfUrl', 'pdfSource',
+          'pdfSourceType', 'verificationFailureReason',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.paperId) &&
@@ -320,6 +324,29 @@ service cloud.firestore {
         (!('analysisError' in data) || (data.analysisError is string && data.analysisError.size() <= 500)) &&
         data.isPublished is bool &&
         (!('aiAnalysisDate' in data) || (data.aiAnalysisDate is string && data.aiAnalysisDate.size() <= 40)) &&
+        (!('volume' in data) || (data.volume is string && data.volume.size() <= 40)) &&
+        (!('issue' in data) || (data.issue is string && data.issue.size() <= 40)) &&
+        (!('pages' in data) || (data.pages is string && data.pages.size() <= 40)) &&
+        (!('initialCollectionSource' in data) || (data.initialCollectionSource is string && data.initialCollectionSource.size() <= 100)) &&
+        (!('officialJournalUrl' in data) || (data.officialJournalUrl is string && data.officialJournalUrl.size() <= 500)) &&
+        (!('doiCheckStatus' in data) || (data.doiCheckStatus in ['verified', 'mismatch', 'unreachable', 'missing', 'unverified'])) &&
+        (!('doiCheckResult' in data) || (data.doiCheckResult is string && data.doiCheckResult.size() <= 300)) &&
+        (!('metadataVerificationResult' in data) || (data.metadataVerificationResult in ['verified', 'partial', 'failed', 'pending'])) &&
+        (!('publicationStatus' in data) || (data.publicationStatus in [
+          '정식 게재 확인',
+          '온라인 선출판 확인',
+          '게재 확정(정식 권·호 배정 전)',
+          '프리프린트',
+          '학위논문',
+          '학술대회 발표자료',
+          '미출판 자료',
+          '게재 여부 미확인'
+        ])) &&
+        (!('lastVerifiedAt' in data) || (data.lastVerifiedAt is string && data.lastVerifiedAt.size() <= 40)) &&
+        (!('officialPdfUrl' in data) || (data.officialPdfUrl is string && data.officialPdfUrl.size() <= 500)) &&
+        (!('pdfSource' in data) || (data.pdfSource is string && data.pdfSource.size() <= 200)) &&
+        (!('pdfSourceType' in data) || (data.pdfSourceType in ['official_publisher', 'official_repository', 'none'])) &&
+        (!('verificationFailureReason' in data) || (data.verificationFailureReason is string && data.verificationFailureReason.size() <= 400)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }

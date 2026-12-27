@@ -1099,6 +1099,20 @@ const LEGACY_CATEGORIES = [
 
 type LegacyTrendCategory = (typeof LEGACY_CATEGORIES)[number];
 
+type PublicationStatus =
+  | '정식 게재 확인'
+  | '온라인 선출판 확인'
+  | '게재 확정(정식 권·호 배정 전)'
+  | '프리프린트'
+  | '학위논문'
+  | '학술대회 발표자료'
+  | '미출판 자료'
+  | '게재 여부 미확인';
+
+type DoiCheckStatus = 'verified' | 'mismatch' | 'unreachable' | 'missing' | 'unverified';
+type MetadataVerificationResult = 'verified' | 'partial' | 'failed' | 'pending';
+type PdfSourceType = 'official_publisher' | 'official_repository' | 'none';
+
 interface CollectedPaperDraft {
   paperId: string;
   title: string;
@@ -1117,6 +1131,20 @@ interface CollectedPaperDraft {
   openAccess: boolean;
   citedByCount: number;
   hintCategory: YouthResearchCategory;
+  volume: string;
+  issue: string;
+  pages: string;
+  initialCollectionSource: string;
+  officialJournalUrl: string;
+  doiCheckStatus: DoiCheckStatus;
+  doiCheckResult: string;
+  metadataVerificationResult: MetadataVerificationResult;
+  publicationStatus: PublicationStatus;
+  lastVerifiedAt: string;
+  officialPdfUrl: string;
+  pdfSource: string;
+  pdfSourceType: PdfSourceType;
+  verificationFailureReason: string;
 }
 
 interface AnalyzedPaperPayload {
@@ -1623,6 +1651,293 @@ function verifyAccreditedJournalRecord(params: {
   };
 }
 
+function extractBibliographicFields(
+  oaWork?: OpenAlexWork | null,
+  crItem?: CrossrefWorkItem | null
+): { volume: string; issue: string; pages: string } {
+  const volume = stripTags(String(crItem?.volume || oaWork?.biblio?.volume || '')).trim().slice(0, 40);
+  const issue = stripTags(String(crItem?.issue || oaWork?.biblio?.issue || '')).trim().slice(0, 40);
+  let pages = stripTags(String(crItem?.page || crItem?.['article-number'] || '')).trim();
+  if (!pages && oaWork?.biblio?.first_page) {
+    const fp = stripTags(String(oaWork.biblio.first_page)).trim();
+    const lp = stripTags(String(oaWork.biblio.last_page || '')).trim();
+    pages = lp && lp !== fp ? `${fp}-${lp}` : fp;
+  }
+  return {
+    volume,
+    issue,
+    pages: pages.slice(0, 40),
+  };
+}
+
+function resolveOfficialPdfInfo(
+  oaWork?: OpenAlexWork | null,
+  crItem?: CrossrefWorkItem | null,
+  journalName?: string
+): { officialPdfUrl: string; pdfSource: string; pdfSourceType: PdfSourceType } {
+  const cleanJournal = stripTags(String(journalName || crItem?.['container-title']?.[0] || '')).trim();
+  const cleanPublisher = stripTags(
+    String(oaWork?.primary_location?.source?.host_organization_name || crItem?.publisher || '')
+  ).trim();
+
+  const primaryPdf = String(oaWork?.primary_location?.pdf_url || '').trim();
+  if (primaryPdf && isTrustedHttpUrl(primaryPdf) && !/doi\.org\//i.test(primaryPdf)) {
+    const sourceType = oaWork?.primary_location?.source?.type;
+    if (sourceType === 'journal') {
+      return {
+        officialPdfUrl: primaryPdf.slice(0, 500),
+        pdfSource: (cleanJournal || cleanPublisher || '공식 학술지·출판사').slice(0, 200),
+        pdfSourceType: 'official_publisher',
+      };
+    }
+    if (sourceType === 'repository') {
+      return {
+        officialPdfUrl: primaryPdf.slice(0, 500),
+        pdfSource: (oaWork?.primary_location?.source?.display_name || '공식 학술 리포지토리').slice(0, 200),
+        pdfSourceType: 'official_repository',
+      };
+    }
+  }
+
+  const bestOaPdf = String(oaWork?.best_oa_location?.pdf_url || '').trim();
+  if (bestOaPdf && isTrustedHttpUrl(bestOaPdf) && !/doi\.org\//i.test(bestOaPdf)) {
+    const bestType = oaWork?.best_oa_location?.source?.type;
+    const bestName = stripTags(String(oaWork?.best_oa_location?.source?.display_name || '')).trim();
+    if (bestType === 'journal') {
+      return {
+        officialPdfUrl: bestOaPdf.slice(0, 500),
+        pdfSource: (bestName || cleanJournal || cleanPublisher || '공식 학술지·출판사').slice(0, 200),
+        pdfSourceType: 'official_publisher',
+      };
+    }
+    if (bestType === 'repository') {
+      return {
+        officialPdfUrl: bestOaPdf.slice(0, 500),
+        pdfSource: (bestName || '공식 학술 리포지토리').slice(0, 200),
+        pdfSourceType: 'official_repository',
+      };
+    }
+  }
+
+  const crPdfLink = (crItem?.link || []).find(
+    (l) =>
+      String(l?.['content-type'] || '').toLowerCase() === 'application/pdf' &&
+      isTrustedHttpUrl(l?.URL) &&
+      !/doi\.org\//i.test(String(l?.URL || ''))
+  );
+  if (crPdfLink?.URL) {
+    return {
+      officialPdfUrl: String(crPdfLink.URL).trim().slice(0, 500),
+      pdfSource: (cleanPublisher || cleanJournal || 'Crossref 등록 출판사 PDF').slice(0, 200),
+      pdfSourceType: 'official_publisher',
+    };
+  }
+
+  return {
+    officialPdfUrl: '',
+    pdfSource: '확인되지 않음',
+    pdfSourceType: 'none',
+  };
+}
+
+function determinePublicationStatus(params: {
+  title: string;
+  journalName?: string;
+  publisher?: string;
+  doi?: string;
+  oaWork?: OpenAlexWork | null;
+  crItem?: CrossrefWorkItem | null;
+  volume?: string;
+  issue?: string;
+  pages?: string;
+  isAccreditedJournal: boolean;
+  retracted?: boolean;
+  doiCheckStatus?: DoiCheckStatus;
+  authorCount: number;
+  hasIssnOrKci: boolean;
+}): { publicationStatus: PublicationStatus; reason: string } {
+  const { oaWork, crItem } = params;
+  if (params.retracted || oaWork?.is_retracted === true || (crItem && isCrossrefRetracted(crItem))) {
+    return { publicationStatus: '게재 여부 미확인', reason: '철회(Retracted) 기록이 확인되어 정식 게재로 인정하지 않습니다.' };
+  }
+
+  const combined = `${params.title} ${params.journalName || ''} ${params.publisher || ''}`.toLowerCase();
+  const oaType = String(oaWork?.type || '').toLowerCase();
+  const crType = String(crItem?.type || '').toLowerCase();
+  const oaSourceType = String(oaWork?.primary_location?.source?.type || '').toLowerCase();
+
+  // 1. Preprint
+  if (
+    oaType === 'preprint' ||
+    crType === 'posted-content' ||
+    /\b(arxiv|biorxiv|medrxiv|ssrn|research\s?square|socarxiv|psyarxiv|edarxiv|preprints\.org|preprint)\b/i.test(combined) ||
+    combined.includes('프리프린트')
+  ) {
+    return { publicationStatus: '프리프린트', reason: '사전 공개(프리프린트) 원고로 정식 학술지 게재 통계에서 제외됩니다.' };
+  }
+
+  // 2. Thesis / Dissertation
+  if (
+    oaType === 'dissertation' ||
+    crType === 'dissertation' ||
+    /(학위논문|석사학위|박사학위|master'?s thesis|doctoral dissertation|\bthesis\b)/i.test(combined)
+  ) {
+    return { publicationStatus: '학위논문', reason: '학위논문 자료로 정식 학술지 게재 통계에서 제외됩니다.' };
+  }
+
+  // 3. Conference / Proceedings
+  if (
+    oaType === 'proceedings-article' ||
+    crType === 'proceedings-article' ||
+    oaSourceType === 'conference' ||
+    /(학술대회\s*발표|프로시딩|conference\s+proceedings|proceedings\s+of)/i.test(combined)
+  ) {
+    return { publicationStatus: '학술대회 발표자료', reason: '학술대회 발표자료·프로시딩으로 정식 학술지 게재 통계에서 제외됩니다.' };
+  }
+
+  // 4. Unpublished
+  if (/(미출판|unpublished|working\s+paper|manuscript\s+under\s+review)/i.test(combined)) {
+    return { publicationStatus: '미출판 자료', reason: '미출판·작업논문 자료로 정식 게재 통계에서 제외됩니다.' };
+  }
+
+  // 5. Missing/unverified DOI or failed metadata
+  if (!isValidDoi(params.doi) || params.doiCheckStatus === 'missing' || params.doiCheckStatus === 'mismatch' || params.doiCheckStatus === 'unreachable') {
+    return { publicationStatus: '게재 여부 미확인', reason: '유효한 DOI 확인이 완료되지 않아 정식 게재 여부를 확정할 수 없습니다.' };
+  }
+
+  const hasVolumeIssuePages = Boolean(params.volume || params.issue || params.pages);
+  const hasPrintDate = Boolean(crItem?.['published-print']?.['date-parts']?.[0]?.[0]);
+  const hasOnlineDate = Boolean(crItem?.['published-online']?.['date-parts']?.[0]?.[0]);
+  const hasAcceptedDate = Boolean(crItem?.accepted?.['date-parts']?.[0]?.[0]);
+
+  // 6. Accepted (before volume/issue assigned)
+  if (
+    !hasVolumeIssuePages &&
+    (hasAcceptedDate || /\b(accepted\s+manuscript|in\s+press|forthcoming)\b|게재\s*확정|게재\s*예정/i.test(combined))
+  ) {
+    return { publicationStatus: '게재 확정(정식 권·호 배정 전)', reason: '게재 확정 기록이 확인되었으나 정식 권·호·페이지 배정 전입니다.' };
+  }
+
+  // 7. Online First / Early View (no volume/issue/pages yet)
+  if (
+    params.isAccreditedJournal &&
+    params.authorCount > 0 &&
+    params.hasIssnOrKci &&
+    !hasVolumeIssuePages &&
+    !hasPrintDate &&
+    (hasOnlineDate || /\b(early\s+view|online\s+first|ahead\s+of\s+print|epub\s+ahead)\b|온라인\s*선출판/i.test(combined))
+  ) {
+    return { publicationStatus: '온라인 선출판 확인', reason: '정식 권·호 배정 전 온라인 선출판(Online First) 기록이 확인되었습니다.' };
+  }
+
+  // 8. Formally published: strictly require accredited journal + valid DOI + ISSN/KCI + verified author + formal volume/issue/pages or published-print date
+  if (
+    params.isAccreditedJournal &&
+    params.authorCount > 0 &&
+    params.hasIssnOrKci &&
+    (hasVolumeIssuePages || hasPrintDate)
+  ) {
+    return { publicationStatus: '정식 게재 확인', reason: '' };
+  }
+
+  // Strict fallback: existence in search DB alone does NOT confirm formal publication
+  return {
+    publicationStatus: '게재 여부 미확인',
+    reason: '권·호·페이지 또는 정식 출판(published-print) 서지정보가 확인되지 않아 검증 필요 상태로 분류했습니다.',
+  };
+}
+
+function normalizeTitleTokens(title: string): string[] {
+  return normalizeText(title)
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2);
+}
+
+function checkTitlesConsistent(claimedTitle: string, registeredTitle: string): boolean {
+  const normA = normalizeText(claimedTitle);
+  const normB = normalizeText(registeredTitle);
+  if (!normA || !normB) return true;
+  if (normA === normB || normA.includes(normB.slice(0, 24)) || normB.includes(normA.slice(0, 24))) {
+    return true;
+  }
+  const tokensA = new Set(normalizeTitleTokens(claimedTitle));
+  const tokensB = new Set(normalizeTitleTokens(registeredTitle));
+  if (tokensA.size === 0 || tokensB.size === 0) return true;
+  let overlap = 0;
+  for (const t of tokensA) {
+    if (tokensB.has(t)) overlap += 1;
+  }
+  const minSize = Math.min(tokensA.size, tokensB.size);
+  return overlap / minSize >= 0.45;
+}
+
+async function fetchOpenAlexByDoi(doi: string): Promise<OpenAlexWork | null> {
+  const cleanDoi = normalizeDoi(doi);
+  if (!isValidDoi(cleanDoi)) return null;
+  try {
+    const qs = new URLSearchParams({ mailto: 'schaum@mju.ac.kr' });
+    const apiKey = process.env.OPENALEX_API_KEY?.trim();
+    if (apiKey) qs.set('api_key', apiKey);
+    const res = await fetch(
+      `https://api.openalex.org/works/https://doi.org/${encodeURIComponent(cleanDoi)}?${qs.toString()}`,
+      {
+        headers: { 'User-Agent': POLITE_USER_AGENT, Accept: 'application/json' },
+        signal: AbortSignal.timeout(7000),
+      }
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as OpenAlexWork;
+    return json && json.id ? json : null;
+  } catch {
+    return null;
+  }
+}
+
+async function checkDoiLiveConnection(doi: string): Promise<{
+  reachable: boolean;
+  statusCode: number;
+  finalUrl: string;
+  error?: string;
+}> {
+  const cleanDoi = normalizeDoi(doi);
+  if (!isValidDoi(cleanDoi)) {
+    return { reachable: false, statusCode: 0, finalUrl: '', error: 'DOI 형식 오류' };
+  }
+  const doiUrl = `https://doi.org/${cleanDoi}`;
+  try {
+    let res = await fetch(doiUrl, {
+      method: 'HEAD',
+      redirect: 'follow',
+      headers: { 'User-Agent': POLITE_USER_AGENT },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (res.status === 405 || res.status === 403 || res.status === 501) {
+      res = await fetch(doiUrl, {
+        method: 'GET',
+        redirect: 'follow',
+        headers: { 'User-Agent': POLITE_USER_AGENT },
+        signal: AbortSignal.timeout(5000),
+      });
+    }
+    const finalUrl = isTrustedHttpUrl(res.url) ? res.url : '';
+    const reachable = res.status >= 200 && res.status < 400;
+    return {
+      reachable,
+      statusCode: res.status,
+      finalUrl,
+      error: reachable ? undefined : `DOI 응답 HTTP ${res.status}`,
+    };
+  } catch (err) {
+    return {
+      reachable: false,
+      statusCode: 0,
+      finalUrl: '',
+      error: err instanceof Error ? err.message.slice(0, 120) : 'DOI 연결 시간 초과',
+    };
+  }
+}
+
 function makeSafePaperId(openAlexId: string, doi: string, title: string): string {
   const oaTail = openAlexId.split('/').pop() || '';
   if (/^[a-zA-Z0-9_-]{3,60}$/.test(oaTail)) {
@@ -1943,8 +2258,15 @@ interface OpenAlexWork {
   cited_by_count?: number;
   abstract_inverted_index?: Record<string, number[]> | null;
   open_access?: { is_oa?: boolean; oa_url?: string | null } | null;
+  biblio?: {
+    volume?: string | null;
+    issue?: string | null;
+    first_page?: string | null;
+    last_page?: string | null;
+  } | null;
   primary_location?: {
     landing_page_url?: string | null;
+    pdf_url?: string | null;
     source?: {
       display_name?: string | null;
       type?: string | null;
@@ -1954,6 +2276,14 @@ interface OpenAlexWork {
       issn_l?: string | null;
       is_in_doaj?: boolean;
       is_core?: boolean;
+    } | null;
+  } | null;
+  best_oa_location?: {
+    landing_page_url?: string | null;
+    pdf_url?: string | null;
+    source?: {
+      display_name?: string | null;
+      type?: string | null;
     } | null;
   } | null;
   authorships?: Array<{
@@ -2015,7 +2345,13 @@ interface CrossrefWorkItem {
     affiliation?: Array<{ name?: string }>;
   }>;
   abstract?: string;
+  volume?: string;
+  issue?: string;
+  page?: string;
+  'article-number'?: string;
+  link?: Array<{ URL?: string; 'content-type'?: string; 'intended-application'?: string }>;
   published?: { 'date-parts'?: number[][] };
+  accepted?: { 'date-parts'?: number[][] };
   'published-online'?: { 'date-parts'?: number[][] };
   'published-print'?: { 'date-parts'?: number[][] };
   language?: string;
@@ -2196,6 +2532,23 @@ function normalizeCrossrefCandidate(
 
   const rawCrUrl = crItem.URL || '';
   const paperUrl = (isTrustedHttpUrl(rawCrUrl) ? rawCrUrl : `https://doi.org/${doiClean}`).slice(0, 500);
+  const biblio = extractBibliographicFields(null, crItem);
+  const pdfInfo = resolveOfficialPdfInfo(null, crItem, journalName);
+  const statusInfo = determinePublicationStatus({
+    title,
+    journalName,
+    publisher,
+    doi: doiClean,
+    crItem,
+    volume: biblio.volume,
+    issue: biblio.issue,
+    pages: biblio.pages,
+    isAccreditedJournal: verification.isAccreditedJournal,
+    doiCheckStatus: 'verified',
+    authorCount: authors.length,
+    hasIssnOrKci: verification.issns.length > 0,
+  });
+  const nowIso = new Date().toISOString();
 
   return {
     paperId: makeSafePaperId('', doiClean, title),
@@ -2212,9 +2565,23 @@ function normalizeCrossrefCandidate(
     crossrefId: doiClean.slice(0, 200),
     paperUrl,
     source: 'Crossref',
-    openAccess: false,
+    openAccess: pdfInfo.pdfSourceType !== 'none',
     citedByCount: Number(crItem['is-referenced-by-count'] || 0),
     hintCategory: resolvedHint,
+    volume: biblio.volume,
+    issue: biblio.issue,
+    pages: biblio.pages,
+    initialCollectionSource: 'Crossref REST API',
+    officialJournalUrl: paperUrl,
+    doiCheckStatus: 'verified',
+    doiCheckResult: 'Crossref 공식 메타데이터 확인됨 (실시간 연결 검증은 재검증 시 수행)',
+    metadataVerificationResult: statusInfo.publicationStatus === '정식 게재 확인' ? 'verified' : 'partial',
+    publicationStatus: statusInfo.publicationStatus,
+    lastVerifiedAt: nowIso,
+    officialPdfUrl: pdfInfo.officialPdfUrl,
+    pdfSource: pdfInfo.pdfSource,
+    pdfSourceType: pdfInfo.pdfSourceType,
+    verificationFailureReason: statusInfo.reason.slice(0, 400),
   };
 }
 
@@ -2478,12 +2845,31 @@ async function handleCollectPapers(req: Request, res: Response) {
       const openAlexId = (work.id || '').slice(0, 160);
       const crossrefId = (crItem?.DOI || verification.doi).slice(0, 200);
       const urlCandidate = [
-        work.open_access?.oa_url,
         work.primary_location?.landing_page_url,
         crItem?.URL,
+        work.open_access?.oa_url,
         `https://doi.org/${verification.doi}`,
       ].find((u) => isTrustedHttpUrl(u));
       const paperUrl = String(urlCandidate || `https://doi.org/${verification.doi}`).slice(0, 500);
+      const biblio = extractBibliographicFields(work, crItem);
+      const pdfInfo = resolveOfficialPdfInfo(work, crItem, journalName);
+      const doiCheckStatus: DoiCheckStatus = crItem ? 'verified' : 'unverified';
+      const statusInfo = determinePublicationStatus({
+        title,
+        journalName,
+        publisher,
+        doi: verification.doi,
+        oaWork: work,
+        crItem,
+        volume: biblio.volume,
+        issue: biblio.issue,
+        pages: biblio.pages,
+        isAccreditedJournal: verification.isAccreditedJournal,
+        doiCheckStatus,
+        authorCount: authors.length,
+        hasIssnOrKci: verification.issns.length > 0,
+      });
+      const nowIso = new Date().toISOString();
 
       return {
         paperId: makeSafePaperId(openAlexId, verification.doi, title),
@@ -2500,9 +2886,26 @@ async function handleCollectPapers(req: Request, res: Response) {
         crossrefId,
         paperUrl,
         source: crItem ? 'OpenAlex + Crossref' : 'OpenAlex',
-        openAccess: Boolean(work.open_access?.is_oa),
+        openAccess: Boolean(work.open_access?.is_oa) || pdfInfo.pdfSourceType !== 'none',
         citedByCount: Number(work.cited_by_count || 0),
         hintCategory,
+        volume: biblio.volume,
+        issue: biblio.issue,
+        pages: biblio.pages,
+        initialCollectionSource: crItem ? 'OpenAlex + Crossref' : 'OpenAlex API',
+        officialJournalUrl: paperUrl,
+        doiCheckStatus,
+        doiCheckResult: crItem
+          ? 'OpenAlex·Crossref 교차 메타데이터 확인됨'
+          : 'OpenAlex DOI 등록 확인 (Crossref 교차 확인 미완료)',
+        metadataVerificationResult:
+          crItem && statusInfo.publicationStatus === '정식 게재 확인' ? 'verified' : 'partial',
+        publicationStatus: statusInfo.publicationStatus,
+        lastVerifiedAt: nowIso,
+        officialPdfUrl: pdfInfo.officialPdfUrl,
+        pdfSource: pdfInfo.pdfSource,
+        pdfSourceType: pdfInfo.pdfSourceType,
+        verificationFailureReason: statusInfo.reason.slice(0, 400),
       };
     })
   );
@@ -2653,6 +3056,14 @@ async function searchGlobalOpenAlexAndCrossref(params: {
     authorSource: 'crossref' | 'openalex' | 'cross_checked';
     authorCrossChecked: boolean;
     isAccreditedJournal: boolean;
+    publicationStatus: PublicationStatus;
+    doiCheckStatus: DoiCheckStatus;
+    volume: string;
+    issue: string;
+    pages: string;
+    officialPdfUrl: string;
+    pdfSource: string;
+    pdfSourceType: PdfSourceType;
   }> = [];
 
   const seenDoi = new Set<string>();
@@ -2746,6 +3157,25 @@ async function searchGlobalOpenAlexAndCrossref(params: {
         `https://doi.org/${verification.doi}`,
       ].find((u) => isTrustedHttpUrl(u));
 
+      const biblio = extractBibliographicFields(work, crItem);
+      const pdfInfo = resolveOfficialPdfInfo(work, crItem, journalName);
+      const doiCheckStatus: DoiCheckStatus = crItem ? 'verified' : 'unverified';
+      const statusInfo = determinePublicationStatus({
+        title,
+        journalName,
+        publisher,
+        doi: verification.doi,
+        oaWork: work,
+        crItem,
+        volume: biblio.volume,
+        issue: biblio.issue,
+        pages: biblio.pages,
+        isAccreditedJournal: verification.isAccreditedJournal,
+        doiCheckStatus,
+        authorCount: verification.verifiedAuthors.length,
+        hasIssnOrKci: verification.issns.length > 0,
+      });
+
       items.push({
         paperId: makeSafePaperId(work.id || '', verification.doi, title),
         title: title.slice(0, 280),
@@ -2765,6 +3195,14 @@ async function searchGlobalOpenAlexAndCrossref(params: {
         authorSource: verification.authorSource,
         authorCrossChecked: verification.authorCrossChecked,
         isAccreditedJournal: true,
+        publicationStatus: statusInfo.publicationStatus,
+        doiCheckStatus,
+        volume: biblio.volume,
+        issue: biblio.issue,
+        pages: biblio.pages,
+        officialPdfUrl: pdfInfo.officialPdfUrl,
+        pdfSource: pdfInfo.pdfSource,
+        pdfSourceType: pdfInfo.pdfSourceType,
       });
     }
   } catch (err) {
@@ -2857,6 +3295,23 @@ async function searchGlobalOpenAlexAndCrossref(params: {
         ? String(cr.URL).slice(0, 500)
         : `https://doi.org/${verification.doi}`;
 
+      const biblio = extractBibliographicFields(null, cr);
+      const pdfInfo = resolveOfficialPdfInfo(null, cr, journalName);
+      const statusInfo = determinePublicationStatus({
+        title,
+        journalName,
+        publisher,
+        doi: verification.doi,
+        crItem: cr,
+        volume: biblio.volume,
+        issue: biblio.issue,
+        pages: biblio.pages,
+        isAccreditedJournal: verification.isAccreditedJournal,
+        doiCheckStatus: 'verified',
+        authorCount: verification.verifiedAuthors.length,
+        hasIssnOrKci: verification.issns.length > 0,
+      });
+
       items.push({
         paperId: makeSafePaperId('', verification.doi, title),
         title,
@@ -2876,6 +3331,14 @@ async function searchGlobalOpenAlexAndCrossref(params: {
         authorSource: verification.authorSource,
         authorCrossChecked: verification.authorCrossChecked,
         isAccreditedJournal: true,
+        publicationStatus: statusInfo.publicationStatus,
+        doiCheckStatus: 'verified',
+        volume: biblio.volume,
+        issue: biblio.issue,
+        pages: biblio.pages,
+        officialPdfUrl: pdfInfo.officialPdfUrl,
+        pdfSource: pdfInfo.pdfSource,
+        pdfSourceType: pdfInfo.pdfSourceType,
       });
     }
   }
@@ -3076,6 +3539,214 @@ async function analyzeSinglePaperWithGemini(
   };
 }
 
+async function handleVerifyPapers(req: Request, res: Response) {
+  const body = (req.body || {}) as {
+    papers?: Array<{
+      paperId?: string;
+      title?: string;
+      authors?: string[];
+      journalName?: string;
+      doi?: string;
+      source?: string;
+      initialCollectionSource?: string;
+    }>;
+  };
+
+  const inputPapers = Array.isArray(body.papers) ? body.papers.slice(0, 15) : [];
+  if (inputPapers.length === 0) {
+    res.status(400).json({ error: '검증할 논문 목록이 비어 있습니다.' });
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  const results = await runInBatches(inputPapers, 3, async (p) => {
+    const paperId = String(p.paperId || '').trim();
+    const claimedTitle = stripTags(String(p.title || '')).trim();
+    const cleanDoi = normalizeDoi(p.doi || '');
+    const initialCollectionSource = String(p.initialCollectionSource || p.source || '확인되지 않음').slice(0, 100);
+
+    if (!isValidDoi(cleanDoi)) {
+      return {
+        paperId,
+        doi: cleanDoi,
+        initialCollectionSource,
+        officialJournalUrl: '',
+        doiCheckStatus: 'missing' as DoiCheckStatus,
+        doiCheckResult: '유효한 DOI가 등록되어 있지 않습니다.',
+        metadataVerificationResult: 'failed' as MetadataVerificationResult,
+        publicationStatus: '게재 여부 미확인' as PublicationStatus,
+        lastVerifiedAt: nowIso,
+        officialPdfUrl: '',
+        pdfSource: '확인되지 않음',
+        pdfSourceType: 'none' as PdfSourceType,
+        verificationFailureReason: 'DOI가 없거나 형식이 올바르지 않아 실존·정식 게재 여부를 확인할 수 없습니다.',
+        volume: '',
+        issue: '',
+        pages: '',
+      };
+    }
+
+    const [crItem, oaWork, doiConn] = await Promise.all([
+      fetchCrossrefByDoi(cleanDoi),
+      fetchOpenAlexByDoi(cleanDoi),
+      checkDoiLiveConnection(cleanDoi),
+    ]);
+
+    if (!crItem && !oaWork) {
+      return {
+        paperId,
+        doi: cleanDoi,
+        initialCollectionSource,
+        officialJournalUrl: doiConn.reachable && doiConn.finalUrl ? doiConn.finalUrl.slice(0, 500) : '',
+        doiCheckStatus: (doiConn.reachable ? 'unverified' : 'unreachable') as DoiCheckStatus,
+        doiCheckResult: doiConn.reachable
+          ? `DOI 연결 확인(HTTP ${doiConn.statusCode}), 단 Crossref/OpenAlex 메타데이터 미등록`
+          : `DOI 연결 실패: ${doiConn.error || '응답 없음'}`,
+        metadataVerificationResult: 'failed' as MetadataVerificationResult,
+        publicationStatus: '게재 여부 미확인' as PublicationStatus,
+        lastVerifiedAt: nowIso,
+        officialPdfUrl: '',
+        pdfSource: '확인되지 않음',
+        pdfSourceType: 'none' as PdfSourceType,
+        verificationFailureReason: doiConn.reachable
+          ? 'Crossref 및 OpenAlex DB에서 해당 DOI의 서지정보를 확인할 수 없습니다.'
+          : 'DOI 링크가 연결되지 않으며 Crossref/OpenAlex DB에도 존재하지 않습니다. 허위 또는 미등록 DOI 가능성이 있습니다.',
+        volume: '',
+        issue: '',
+        pages: '',
+      };
+    }
+
+    const registeredTitle = stripTags(String(crItem?.title?.[0] || oaWork?.title || oaWork?.display_name || '')).trim();
+    if (claimedTitle && registeredTitle && !checkTitlesConsistent(claimedTitle, registeredTitle)) {
+      return {
+        paperId,
+        doi: cleanDoi,
+        initialCollectionSource,
+        officialJournalUrl: isTrustedHttpUrl(crItem?.URL) ? String(crItem?.URL).slice(0, 500) : '',
+        doiCheckStatus: 'mismatch' as DoiCheckStatus,
+        doiCheckResult: `DOI 등록 제목 불일치 (등록 제목: ${registeredTitle.slice(0, 80)})`,
+        metadataVerificationResult: 'failed' as MetadataVerificationResult,
+        publicationStatus: '게재 여부 미확인' as PublicationStatus,
+        lastVerifiedAt: nowIso,
+        officialPdfUrl: '',
+        pdfSource: '확인되지 않음',
+        pdfSourceType: 'none' as PdfSourceType,
+        verificationFailureReason: '입력된 논문 제목과 DOI에 등록된 실제 학술지 논문 제목이 일치하지 않습니다.',
+        volume: '',
+        issue: '',
+        pages: '',
+      };
+    }
+
+    const biblio = extractBibliographicFields(oaWork, crItem);
+    const journalName = stripTags(
+      String(crItem?.['container-title']?.[0] || oaWork?.primary_location?.source?.display_name || '')
+    ).trim();
+    const publisher = stripTags(
+      String(crItem?.publisher || oaWork?.primary_location?.source?.host_organization_name || '')
+    ).trim();
+    const pdfInfo = resolveOfficialPdfInfo(oaWork, crItem, journalName);
+
+    const verification = verifyAccreditedJournalRecord({
+      sourceKind: crItem ? 'crossref' : 'openalex',
+      title: registeredTitle || claimedTitle,
+      doi: cleanDoi,
+      journalName,
+      publisher,
+      issns: [
+        ...(crItem?.ISSN || []),
+        ...(oaWork?.primary_location?.source?.issn || []),
+        ...(oaWork?.primary_location?.source?.issn_l ? [oaWork.primary_location.source.issn_l] : []),
+      ],
+      openAlexWork: oaWork,
+      crossrefItem: crItem,
+    });
+
+    const isRetracted = Boolean(oaWork?.is_retracted || (crItem && isCrossrefRetracted(crItem)));
+    const doiCheckStatus: DoiCheckStatus =
+      doiConn.reachable || crItem
+        ? 'verified'
+        : 'unverified';
+    const doiCheckParts: string[] = [];
+    if (crItem) doiCheckParts.push('Crossref 확인');
+    if (oaWork) doiCheckParts.push('OpenAlex 확인');
+    if (doiConn.reachable) doiCheckParts.push(`doi.org 연결 확인(HTTP ${doiConn.statusCode})`);
+    else if (doiConn.statusCode > 0) doiCheckParts.push(`doi.org HTTP ${doiConn.statusCode}`);
+    else doiCheckParts.push('doi.org 직접 연결 미확인');
+
+    const statusInfo = determinePublicationStatus({
+      title: registeredTitle || claimedTitle,
+      journalName: verification.journalName || journalName,
+      publisher,
+      doi: cleanDoi,
+      oaWork,
+      crItem,
+      volume: biblio.volume,
+      issue: biblio.issue,
+      pages: biblio.pages,
+      isAccreditedJournal: verification.isAccreditedJournal,
+      retracted: isRetracted,
+      doiCheckStatus,
+      authorCount: verification.verifiedAuthors.length,
+      hasIssnOrKci: verification.issns.length > 0,
+    });
+
+    const officialJournalUrl = String(
+      [
+        doiConn.reachable ? doiConn.finalUrl : '',
+        oaWork?.primary_location?.landing_page_url,
+        crItem?.URL,
+        `https://doi.org/${cleanDoi}`,
+      ].find((u) => isTrustedHttpUrl(u)) || `https://doi.org/${cleanDoi}`
+    ).slice(0, 500);
+
+    const failureReason =
+      statusInfo.reason ||
+      (!verification.ok ? `학술지 서지 검증 미통과 (${verification.reason})` : '');
+
+    const metadataVerificationResult: MetadataVerificationResult =
+      statusInfo.publicationStatus === '정식 게재 확인' && verification.ok
+        ? 'verified'
+        : verification.ok
+          ? 'partial'
+          : 'failed';
+
+    return {
+      paperId,
+      doi: cleanDoi,
+      initialCollectionSource,
+      officialJournalUrl,
+      doiCheckStatus,
+      doiCheckResult: doiCheckParts.join(' · ').slice(0, 300),
+      metadataVerificationResult,
+      publicationStatus: statusInfo.publicationStatus,
+      lastVerifiedAt: nowIso,
+      officialPdfUrl: pdfInfo.officialPdfUrl,
+      pdfSource: pdfInfo.pdfSource,
+      pdfSourceType: pdfInfo.pdfSourceType,
+      verificationFailureReason: failureReason.slice(0, 400),
+      volume: biblio.volume,
+      issue: biblio.issue,
+      pages: biblio.pages,
+      verifiedMeta: verification.ok
+        ? {
+            authors: verification.verifiedAuthors,
+            journalName: verification.journalName,
+            verificationBasis: verification.verificationBasis,
+          }
+        : undefined,
+    };
+  });
+
+  res.json({
+    verifiedAt: nowIso,
+    count: results.length,
+    results,
+  });
+}
+
+// Note: AI analysis strictly summarizes/classifies provided verified metadata and NEVER alters or fabricates bibliographic fields.
 async function handleAnalyzePapers(req: Request, res: Response) {
   const body = (req.body || {}) as {
     papers?: Array<{
@@ -3091,9 +3762,11 @@ async function handleAnalyzePapers(req: Request, res: Response) {
     }>;
   };
 
-  const papers = Array.isArray(body.papers) ? body.papers.slice(0, 16) : [];
+  const papers = (Array.isArray(body.papers) ? body.papers.slice(0, 16) : []).filter(
+    (p) => p && typeof p.title === 'string' && p.title.trim().length >= 2 && typeof p.paperId === 'string' && p.paperId.trim().length > 0
+  );
   if (papers.length === 0) {
-    res.status(400).json({ error: '분석할 논문 목록이 비어 있습니다.' });
+    res.status(400).json({ error: '분석할 검증 논문 목록이 비어 있습니다.' });
     return;
   }
 
@@ -3942,6 +4615,7 @@ async function startServer() {
   });
 
   app.post('/api/papers/collect', handleCollectPapers);
+  app.post('/api/papers/verify', handleVerifyPapers);
   app.post('/api/papers/analyze', handleAnalyzePapers);
   app.post('/api/papers/report', handleGenerateMonthlyReport);
 

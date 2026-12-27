@@ -2782,6 +2782,13 @@ export function AdminConsolePage({
                                   : ''}
                               </p>
                               <p className="text-[11px] text-emerald-900/90 truncate">
+                                {item.publicationStatus ? `게재 상태: ${item.publicationStatus} · ` : ''}
+                                {item.volume || item.issue || item.pages
+                                  ? `${[item.volume ? `${item.volume}권` : '', item.issue ? `${item.issue}호` : '', item.pages ? `p.${item.pages}` : ''].filter(Boolean).join(' ')} · `
+                                  : '권·호·쪽 확인되지 않음 · '}
+                                {item.pdfSourceType && item.pdfSourceType !== 'none'
+                                  ? `공식 PDF: ${item.pdfSource || '확인됨'} · `
+                                  : '공식 PDF: 미확보 · '}
                                 {item.verificationBasis
                                   ? `검증 근거: ${item.verificationBasis} · `
                                   : ''}

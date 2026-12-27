@@ -510,6 +510,41 @@
         "analysisError": { "type": "string", "minLength": 0, "maxLength": 500 },
         "isPublished": { "type": "boolean" },
         "aiAnalysisDate": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "volume": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "issue": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "pages": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "initialCollectionSource": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "officialJournalUrl": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "doiCheckStatus": {
+          "type": "string",
+          "enum": ["verified", "mismatch", "unreachable", "missing", "unverified"]
+        },
+        "doiCheckResult": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "metadataVerificationResult": {
+          "type": "string",
+          "enum": ["verified", "partial", "failed", "pending"]
+        },
+        "publicationStatus": {
+          "type": "string",
+          "enum": [
+            "정식 게재 확인",
+            "온라인 선출판 확인",
+            "게재 확정(정식 권·호 배정 전)",
+            "프리프린트",
+            "학위논문",
+            "학술대회 발표자료",
+            "미출판 자료",
+            "게재 여부 미확인"
+          ]
+        },
+        "lastVerifiedAt": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "officialPdfUrl": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "pdfSource": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "pdfSourceType": {
+          "type": "string",
+          "enum": ["official_publisher", "official_repository", "none"]
+        },
+        "verificationFailureReason": { "type": "string", "minLength": 0, "maxLength": 400 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
