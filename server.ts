@@ -1366,11 +1366,21 @@ function splitLibraryAuthors(raw: string): string[] {
 
 const INVALID_JOURNAL_EXACT = new Set([
   '학술지 미상',
+  '학술지명 미확인',
+  '학술지 미확인',
+  '학술지 없음',
+  '확인되지 않음',
+  '미확인',
   '미상',
+  '저널 미상',
   'unknown',
   'unknown journal',
   'n/a',
+  'na',
   'none',
+  'null',
+  'tbd',
+  'pending',
   '국회도서관 등재 자료',
   '국립중앙도서관 소장 자료',
   'dbpia 수록 학술지',
@@ -1403,6 +1413,7 @@ function isExcludedNonJournalSource(journalName: string, publisher: string): boo
   if (!jTrim || jTrim.length < 2) return true;
   const jLower = jTrim.toLowerCase();
   if (INVALID_JOURNAL_EXACT.has(jLower)) return true;
+  if (/(미확인|확인되지\s*않음|학술지\s*미상|저널\s*미상|unknown\s*journal)/i.test(jTrim)) return true;
   const combined = `${jLower} ${(publisher || '').toLowerCase()}`;
   const excludedMarkers = [
     'arxiv',
@@ -1415,6 +1426,8 @@ function isExcludedNonJournalSource(journalName: string, publisher: string): boo
     'techrxiv',
     'authorea',
     'zenodo',
+    'cern european organization for nuclear research',
+    'zenodo.org',
     'osf preprints',
     'figshare',
     'research square',
@@ -1436,6 +1449,23 @@ function isExcludedNonJournalSource(journalName: string, publisher: string): boo
     '유인물',
   ];
   return excludedMarkers.some((m) => combined.includes(m));
+}
+
+function isZenodoRecord(params: {
+  journalName?: string | null;
+  publisher?: string | null;
+  doi?: string | null;
+  url?: string | null;
+  source?: string | null;
+}): boolean {
+  const doiClean = normalizeDoi(params.doi || '');
+  if (doiClean.startsWith('10.5281/') || doiClean.includes('zenodo')) return true;
+  const combined = `${params.journalName || ''} ${params.publisher || ''} ${params.url || ''} ${params.source || ''}`.toLowerCase();
+  return (
+    combined.includes('zenodo') ||
+    combined.includes('cern european organization for nuclear research') ||
+    combined.includes('zenodo.org')
+  );
 }
 
 function findMatchedKoreanJournal(params: {
@@ -1532,6 +1562,27 @@ function verifyAccreditedJournalRecord(params: {
 
   const oaWork = params.openAlexWork;
   const crItem = params.crossrefItem;
+
+  // Hard exclusion: Zenodo (CERN European Organization for Nuclear Research)
+  if (
+    isZenodoRecord({
+      journalName:
+        oaWork?.primary_location?.source?.display_name ||
+        crItem?.['container-title']?.[0] ||
+        params.journalName ||
+        '',
+      publisher:
+        oaWork?.primary_location?.source?.host_organization_name ||
+        crItem?.publisher ||
+        params.publisher ||
+        '',
+      doi: doiClean,
+      url: oaWork?.primary_location?.landing_page_url || crItem?.URL || '',
+      source: oaWork?.primary_location?.source?.display_name || '',
+    })
+  ) {
+    return fail('excluded_zenodo_repository');
+  }
 
   // Type & retraction strict checks
   if (oaWork) {
@@ -1670,72 +1721,22 @@ function extractBibliographicFields(
   };
 }
 
+function isDirectPdfUrl(rawUrl?: string | null): boolean {
+  const s = String(rawUrl || '').trim().toLowerCase();
+  if (!s) return false;
+  return /\.pdf(?:[?#]|$)|\/pdf\/|download.*pdf|contenttype=pdf|format=pdf/i.test(s);
+}
+
+// Strict policy: PDF generation and direct PDF downloads are completely blocked.
+// Only paper search / official DOI reference links are permitted.
 function resolveOfficialPdfInfo(
-  oaWork?: OpenAlexWork | null,
-  crItem?: CrossrefWorkItem | null,
-  journalName?: string
+  _oaWork?: OpenAlexWork | null,
+  _crItem?: CrossrefWorkItem | null,
+  _journalName?: string
 ): { officialPdfUrl: string; pdfSource: string; pdfSourceType: PdfSourceType } {
-  const cleanJournal = stripTags(String(journalName || crItem?.['container-title']?.[0] || '')).trim();
-  const cleanPublisher = stripTags(
-    String(oaWork?.primary_location?.source?.host_organization_name || crItem?.publisher || '')
-  ).trim();
-
-  const primaryPdf = String(oaWork?.primary_location?.pdf_url || '').trim();
-  if (primaryPdf && isTrustedHttpUrl(primaryPdf) && !/doi\.org\//i.test(primaryPdf)) {
-    const sourceType = oaWork?.primary_location?.source?.type;
-    if (sourceType === 'journal') {
-      return {
-        officialPdfUrl: primaryPdf.slice(0, 500),
-        pdfSource: (cleanJournal || cleanPublisher || '공식 학술지·출판사').slice(0, 200),
-        pdfSourceType: 'official_publisher',
-      };
-    }
-    if (sourceType === 'repository') {
-      return {
-        officialPdfUrl: primaryPdf.slice(0, 500),
-        pdfSource: (oaWork?.primary_location?.source?.display_name || '공식 학술 리포지토리').slice(0, 200),
-        pdfSourceType: 'official_repository',
-      };
-    }
-  }
-
-  const bestOaPdf = String(oaWork?.best_oa_location?.pdf_url || '').trim();
-  if (bestOaPdf && isTrustedHttpUrl(bestOaPdf) && !/doi\.org\//i.test(bestOaPdf)) {
-    const bestType = oaWork?.best_oa_location?.source?.type;
-    const bestName = stripTags(String(oaWork?.best_oa_location?.source?.display_name || '')).trim();
-    if (bestType === 'journal') {
-      return {
-        officialPdfUrl: bestOaPdf.slice(0, 500),
-        pdfSource: (bestName || cleanJournal || cleanPublisher || '공식 학술지·출판사').slice(0, 200),
-        pdfSourceType: 'official_publisher',
-      };
-    }
-    if (bestType === 'repository') {
-      return {
-        officialPdfUrl: bestOaPdf.slice(0, 500),
-        pdfSource: (bestName || '공식 학술 리포지토리').slice(0, 200),
-        pdfSourceType: 'official_repository',
-      };
-    }
-  }
-
-  const crPdfLink = (crItem?.link || []).find(
-    (l) =>
-      String(l?.['content-type'] || '').toLowerCase() === 'application/pdf' &&
-      isTrustedHttpUrl(l?.URL) &&
-      !/doi\.org\//i.test(String(l?.URL || ''))
-  );
-  if (crPdfLink?.URL) {
-    return {
-      officialPdfUrl: String(crPdfLink.URL).trim().slice(0, 500),
-      pdfSource: (cleanPublisher || cleanJournal || 'Crossref 등록 출판사 PDF').slice(0, 200),
-      pdfSourceType: 'official_publisher',
-    };
-  }
-
   return {
     officialPdfUrl: '',
-    pdfSource: '확인되지 않음',
+    pdfSource: '차단됨 (PDF 생성·다운로드 미지원)',
     pdfSourceType: 'none',
   };
 }
@@ -2531,7 +2532,11 @@ function normalizeCrossrefCandidate(
   ).slice(0, 12);
 
   const rawCrUrl = crItem.URL || '';
-  const paperUrl = (isTrustedHttpUrl(rawCrUrl) ? rawCrUrl : `https://doi.org/${doiClean}`).slice(0, 500);
+  const paperUrl = (
+    isTrustedHttpUrl(rawCrUrl) && !isDirectPdfUrl(rawCrUrl)
+      ? rawCrUrl
+      : `https://doi.org/${doiClean}`
+  ).slice(0, 500);
   const biblio = extractBibliographicFields(null, crItem);
   const pdfInfo = resolveOfficialPdfInfo(null, crItem, journalName);
   const statusInfo = determinePublicationStatus({
@@ -2849,7 +2854,7 @@ async function handleCollectPapers(req: Request, res: Response) {
         crItem?.URL,
         work.open_access?.oa_url,
         `https://doi.org/${verification.doi}`,
-      ].find((u) => isTrustedHttpUrl(u));
+      ].find((u) => isTrustedHttpUrl(u) && !isDirectPdfUrl(u));
       const paperUrl = String(urlCandidate || `https://doi.org/${verification.doi}`).slice(0, 500);
       const biblio = extractBibliographicFields(work, crItem);
       const pdfInfo = resolveOfficialPdfInfo(work, crItem, journalName);
@@ -3151,11 +3156,10 @@ async function searchGlobalOpenAlexAndCrossref(params: {
       seenTitle.add(normT);
 
       const urlCandidate = [
-        work.open_access?.oa_url,
         work.primary_location?.landing_page_url,
         crItem?.URL,
         `https://doi.org/${verification.doi}`,
-      ].find((u) => isTrustedHttpUrl(u));
+      ].find((u) => isTrustedHttpUrl(u) && !isDirectPdfUrl(u));
 
       const biblio = extractBibliographicFields(work, crItem);
       const pdfInfo = resolveOfficialPdfInfo(work, crItem, journalName);
@@ -3291,9 +3295,10 @@ async function searchGlobalOpenAlexAndCrossref(params: {
       seenDoi.add(verification.doi);
       seenTitle.add(normT);
 
-      const paperUrl = isTrustedHttpUrl(cr.URL)
-        ? String(cr.URL).slice(0, 500)
-        : `https://doi.org/${verification.doi}`;
+      const paperUrl =
+        isTrustedHttpUrl(cr.URL) && !isDirectPdfUrl(cr.URL)
+          ? String(cr.URL).slice(0, 500)
+          : `https://doi.org/${verification.doi}`;
 
       const biblio = extractBibliographicFields(null, cr);
       const pdfInfo = resolveOfficialPdfInfo(null, cr, journalName);
@@ -3698,7 +3703,7 @@ async function handleVerifyPapers(req: Request, res: Response) {
         oaWork?.primary_location?.landing_page_url,
         crItem?.URL,
         `https://doi.org/${cleanDoi}`,
-      ].find((u) => isTrustedHttpUrl(u)) || `https://doi.org/${cleanDoi}`
+      ].find((u) => isTrustedHttpUrl(u) && !isDirectPdfUrl(u)) || `https://doi.org/${cleanDoi}`
     ).slice(0, 500);
 
     const failureReason =

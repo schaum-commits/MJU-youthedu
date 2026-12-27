@@ -203,11 +203,21 @@ const INVALID_AUTHOR_EXACT = new Set([
 
 const INVALID_JOURNAL_EXACT = new Set([
   '학술지 미상',
+  '학술지명 미확인',
+  '학술지 미확인',
+  '학술지 없음',
+  '확인되지 않음',
+  '미확인',
   '미상',
+  '저널 미상',
   'unknown',
   'unknown journal',
   'n/a',
+  'na',
   'none',
+  'null',
+  'tbd',
+  'pending',
   '국회도서관 등재 자료',
   '국립중앙도서관 소장 자료',
   'dbpia 수록 학술지',
@@ -295,11 +305,18 @@ export function isNonArticleTitle(title: string): boolean {
   return false;
 }
 
+export function isDirectPdfUrl(rawUrl?: string | null): boolean {
+  const s = String(rawUrl || '').trim().toLowerCase();
+  if (!s) return false;
+  return /\.pdf(?:[?#]|$)|\/pdf\/|download.*pdf|contenttype=pdf|format=pdf/i.test(s);
+}
+
 export function isExcludedNonJournalSource(journalName: string, publisher = ''): boolean {
   const jTrim = String(journalName || '').trim();
   if (!jTrim || jTrim.length < 2) return true;
   const jLower = jTrim.toLowerCase();
   if (INVALID_JOURNAL_EXACT.has(jLower)) return true;
+  if (/(미확인|확인되지\s*않음|학술지\s*미상|저널\s*미상|unknown\s*journal)/i.test(jTrim)) return true;
   const combined = `${jLower} ${String(publisher || '').toLowerCase()}`;
   const excludedMarkers = [
     'arxiv',
@@ -312,6 +329,8 @@ export function isExcludedNonJournalSource(journalName: string, publisher = ''):
     'techrxiv',
     'authorea',
     'zenodo',
+    'cern european organization for nuclear research',
+    'zenodo.org',
     'osf preprints',
     'figshare',
     'research square',
@@ -333,6 +352,25 @@ export function isExcludedNonJournalSource(journalName: string, publisher = ''):
     '유인물',
   ];
   return excludedMarkers.some((m) => combined.includes(m));
+}
+
+export function isZenodoRecord(params: {
+  journalName?: string | null;
+  publisher?: string | null;
+  doi?: string | null;
+  paperUrl?: string | null;
+  officialJournalUrl?: string | null;
+  source?: string | null;
+  initialCollectionSource?: string | null;
+}): boolean {
+  const doiClean = normalizeDoi(params.doi || '');
+  if (doiClean.startsWith('10.5281/') || doiClean.includes('zenodo')) return true;
+  const combined = `${params.journalName || ''} ${params.publisher || ''} ${params.paperUrl || ''} ${params.officialJournalUrl || ''} ${params.source || ''} ${params.initialCollectionSource || ''}`.toLowerCase();
+  return (
+    combined.includes('zenodo') ||
+    combined.includes('cern european organization for nuclear research') ||
+    combined.includes('zenodo.org')
+  );
 }
 
 export function getPaperPublicationStatus(paper: PaperRecord): PublicationStatus {
@@ -362,38 +400,23 @@ export function getPaperVerificationBadgeInfo(paper: PaperRecord) {
   return { status, ...badge };
 }
 
-export function canOpenOfficialPdf(paper: PaperRecord): {
+export function hasConfirmedJournalName(journalName?: string | null): boolean {
+  const clean = String(journalName || '').trim();
+  if (!clean || clean.length < 2) return false;
+  return !isExcludedNonJournalSource(clean);
+}
+
+export function canOpenOfficialPdf(_paper: PaperRecord): {
   allowed: boolean;
   url: string;
   sourceLabel: string;
   reason: string;
 } {
-  const status = getPaperPublicationStatus(paper);
-  const pdfType = paper.pdfSourceType || 'none';
-  const pdfUrl = String(paper.officialPdfUrl || '').trim();
-  const sourceLabel = String(paper.pdfSource || '').trim() || '확인되지 않음';
-
-  if (status === '게재 여부 미확인') {
-    return {
-      allowed: false,
-      url: '',
-      sourceLabel,
-      reason: '검증되지 않은 논문은 원문 PDF 열기/다운로드 및 발송 기능이 비활성화됩니다.',
-    };
-  }
-  if ((pdfType === 'official_publisher' || pdfType === 'official_repository') && isTrustedHttpUrl(pdfUrl)) {
-    return {
-      allowed: true,
-      url: pdfUrl,
-      sourceLabel,
-      reason: '',
-    };
-  }
   return {
     allowed: false,
     url: '',
-    sourceLabel,
-    reason: '공식 학술지·출판사 또는 리포지토리에서 확인된 원문 PDF URL이 없습니다.',
+    sourceLabel: '차단됨 (PDF 생성·다운로드 미지원)',
+    reason: '운영 정책에 따라 논문 PDF 생성 및 다운로드를 원천 차단하며, 논문 검색 링크만 제공합니다.',
   };
 }
 
@@ -842,7 +865,18 @@ async function collectPapersViaBrowserFallback(params: {
         String(work.primary_location?.source?.host_organization_name || crItem?.publisher || '')
       ).trim();
 
-      if (!journalName || isExcludedNonJournalSource(journalName, publisher)) return null;
+      if (
+        !journalName ||
+        isExcludedNonJournalSource(journalName, publisher) ||
+        isZenodoRecord({
+          journalName,
+          publisher,
+          doi: doiClean,
+          paperUrl: work.primary_location?.landing_page_url || crItem?.URL || '',
+        })
+      ) {
+        return null;
+      }
 
       const issns = Array.from(
         new Set(
@@ -970,15 +1004,7 @@ async function collectPapersViaBrowserFallback(params: {
         verificationFailureReason = '권·호·페이지 또는 정식 출판 서지정보가 확인되지 않아 검증 필요 상태로 분류했습니다.';
       }
 
-      const rawPdfUrl = String(work.primary_location?.pdf_url || work.best_oa_location?.pdf_url || '').trim();
-      const hasValidPdf = Boolean(rawPdfUrl && isTrustedHttpUrl(rawPdfUrl) && !/doi\.org\//i.test(rawPdfUrl));
-      const pdfSourceType: PdfSourceType = hasValidPdf
-        ? work.primary_location?.pdf_url
-          ? 'official_publisher'
-          : work.best_oa_location?.source?.type === 'journal'
-            ? 'official_publisher'
-            : 'official_repository'
-        : 'none';
+      const pdfSourceType: PdfSourceType = 'none';
 
       return {
         paperId: makeSafePaperId(openAlexId, doiClean, title),
@@ -993,16 +1019,16 @@ async function collectPapersViaBrowserFallback(params: {
         doi: doiClean.slice(0, 200),
         openAlexId,
         crossrefId,
-        paperUrl,
+        paperUrl: isDirectPdfUrl(paperUrl) ? `https://doi.org/${doiClean}`.slice(0, 500) : paperUrl,
         source: crItem ? 'OpenAlex + Crossref' : 'OpenAlex',
-        openAccess: Boolean(work.open_access?.is_oa) || pdfSourceType !== 'none',
+        openAccess: Boolean(work.open_access?.is_oa),
         citedByCount: Number(work.cited_by_count || 0),
         hintCategory,
         volume,
         issue,
         pages,
         initialCollectionSource: crItem ? 'OpenAlex + Crossref (Browser)' : 'OpenAlex API (Browser)',
-        officialJournalUrl: paperUrl,
+        officialJournalUrl: isDirectPdfUrl(paperUrl) ? `https://doi.org/${doiClean}`.slice(0, 500) : paperUrl,
         doiCheckStatus: crItem ? 'verified' : 'unverified',
         doiCheckResult: crItem
           ? 'OpenAlex·Crossref 교차 메타데이터 확인됨'
@@ -1011,8 +1037,8 @@ async function collectPapersViaBrowserFallback(params: {
           crItem && publicationStatus === '정식 게재 확인' ? 'verified' : 'partial',
         publicationStatus,
         lastVerifiedAt: new Date().toISOString(),
-        officialPdfUrl: hasValidPdf ? rawPdfUrl.slice(0, 500) : '',
-        pdfSource: hasValidPdf ? (journalName || '공식 학술지·리포지토리').slice(0, 200) : '확인되지 않음',
+        officialPdfUrl: '',
+        pdfSource: '차단됨 (PDF 생성·다운로드 미지원)',
         pdfSourceType,
         verificationFailureReason: verificationFailureReason.slice(0, 400),
       };
@@ -1428,7 +1454,20 @@ export async function collectAndAnalyzePapers({
         const verifiedAuthors = sanitizeVerifiedAuthors(draft.authors, 25);
         if (verifiedAuthors.length === 0) return;
         const cleanJournalName = (draft.journalName || '').trim().slice(0, 200);
-        if (!cleanJournalName || isExcludedNonJournalSource(cleanJournalName)) return;
+        if (
+          !cleanJournalName ||
+          isExcludedNonJournalSource(cleanJournalName) ||
+          isZenodoRecord({
+            journalName: cleanJournalName,
+            doi: verifiedDoi,
+            paperUrl: draft.paperUrl,
+            officialJournalUrl: draft.officialJournalUrl,
+            source: draft.source,
+            initialCollectionSource: draft.initialCollectionSource,
+          })
+        ) {
+          return;
+        }
         const safePaperId = draft.paperId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
         if (!safePaperId) return;
 
@@ -1458,14 +1497,15 @@ export async function collectAndAnalyzePapers({
           draft.publicationStatus && PUBLICATION_STATUSES.includes(draft.publicationStatus)
             ? draft.publicationStatus
             : '게재 여부 미확인';
-        const safePdfType: PdfSourceType =
-          draft.pdfSourceType && allowedPdfTypes.includes(draft.pdfSourceType)
-            ? draft.pdfSourceType
-            : 'none';
-        const safeOfficialPdfUrl =
-          safePdfType !== 'none' && isTrustedHttpUrl(draft.officialPdfUrl)
-            ? String(draft.officialPdfUrl).slice(0, 500)
-            : '';
+        const safeOfficialPdfUrl = '';
+        const safeNonPdfPaperUrl =
+          safePaperUrl && !isDirectPdfUrl(safePaperUrl)
+            ? safePaperUrl
+            : `https://doi.org/${verifiedDoi}`.slice(0, 500);
+        const safeOfficialJournalUrl =
+          isTrustedHttpUrl(draft.officialJournalUrl) && !isDirectPdfUrl(draft.officialJournalUrl)
+            ? String(draft.officialJournalUrl).slice(0, 500)
+            : safeNonPdfPaperUrl;
 
         const paperDoc: Record<string, unknown> = {
           paperId: safePaperId,
@@ -1482,7 +1522,7 @@ export async function collectAndAnalyzePapers({
           doi: verifiedDoi.slice(0, 200),
           ...(draft.openAlexId ? { openAlexId: draft.openAlexId.slice(0, 160) } : {}),
           ...(draft.crossrefId ? { crossrefId: draft.crossrefId.slice(0, 200) } : {}),
-          paperUrl: safePaperUrl,
+          paperUrl: safeNonPdfPaperUrl,
           source: (draft.source?.trim() || 'OpenAlex').slice(0, 60),
           openAccess: Boolean(draft.openAccess),
           citedByCount: Math.min(Math.max(0, Math.round(Number(draft.citedByCount || 0))), 1000000),
@@ -1495,15 +1535,15 @@ export async function collectAndAnalyzePapers({
           issue: String(draft.issue || '').slice(0, 40),
           pages: String(draft.pages || '').slice(0, 40),
           initialCollectionSource: String(draft.initialCollectionSource || draft.source || 'OpenAlex').slice(0, 100),
-          officialJournalUrl: (isTrustedHttpUrl(draft.officialJournalUrl) ? String(draft.officialJournalUrl) : safePaperUrl).slice(0, 500),
+          officialJournalUrl: safeOfficialJournalUrl,
           doiCheckStatus: safeDoiStatus,
           doiCheckResult: String(draft.doiCheckResult || '').slice(0, 300),
           metadataVerificationResult: safeMetaStatus,
           publicationStatus: safePubStatus,
           lastVerifiedAt: String(draft.lastVerifiedAt || new Date().toISOString()).slice(0, 40),
           officialPdfUrl: safeOfficialPdfUrl,
-          pdfSource: String(draft.pdfSource || '확인되지 않음').slice(0, 200),
-          pdfSourceType: safeOfficialPdfUrl ? safePdfType : 'none',
+          pdfSource: '차단됨 (PDF 생성·다운로드 미지원)',
+          pdfSourceType: 'none',
           verificationFailureReason: String(draft.verificationFailureReason || '').slice(0, 400),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -2515,15 +2555,15 @@ export async function verifyAndPersistStoredPapers(
           issue: String(r.issue || '').slice(0, 40),
           pages: String(r.pages || '').slice(0, 40),
           initialCollectionSource: String(r.initialCollectionSource || '확인되지 않음').slice(0, 100),
-          officialJournalUrl: (isTrustedHttpUrl(r.officialJournalUrl) ? r.officialJournalUrl : '').slice(0, 500),
+          officialJournalUrl: (isTrustedHttpUrl(r.officialJournalUrl) && !isDirectPdfUrl(r.officialJournalUrl) ? r.officialJournalUrl : '').slice(0, 500),
           doiCheckStatus: r.doiCheckStatus,
           doiCheckResult: String(r.doiCheckResult || '').slice(0, 300),
           metadataVerificationResult: r.metadataVerificationResult,
           publicationStatus: r.publicationStatus,
           lastVerifiedAt: String(r.lastVerifiedAt || new Date().toISOString()).slice(0, 40),
-          officialPdfUrl: (r.pdfSourceType !== 'none' && isTrustedHttpUrl(r.officialPdfUrl) ? r.officialPdfUrl : '').slice(0, 500),
-          pdfSource: String(r.pdfSource || '확인되지 않음').slice(0, 200),
-          pdfSourceType: r.pdfSourceType !== 'none' && isTrustedHttpUrl(r.officialPdfUrl) ? r.pdfSourceType : 'none',
+          officialPdfUrl: '',
+          pdfSource: '차단됨 (PDF 생성·다운로드 미지원)',
+          pdfSourceType: 'none',
           verificationFailureReason: String(r.verificationFailureReason || '').slice(0, 400),
           updatedAt: serverTimestamp(),
         };

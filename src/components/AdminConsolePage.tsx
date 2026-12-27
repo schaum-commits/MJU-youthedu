@@ -48,7 +48,9 @@ import {
   fetchAcademicSourcesStatus,
   getKstScheduleContext,
   GlobalAcademicSearchResult,
+  hasConfirmedJournalName,
   isSyncActivelyRunning,
+  isZenodoRecord,
   NanetSearchTestResult,
   NlSearchTestResult,
   resetStaleYouthSyncLock,
@@ -2752,7 +2754,20 @@ export function AdminConsolePage({
                     )}
                     {globalTestResult.papers.length > 0 && (
                       <ul className="space-y-2 pt-1 border-t border-emerald-200/70">
-                        {globalTestResult.papers.slice(0, 8).map((item) => (
+                        {globalTestResult.papers
+                          .filter(
+                            (item) =>
+                              hasConfirmedJournalName(item.journalName) &&
+                              !isZenodoRecord({
+                                journalName: item.journalName,
+                                publisher: item.publisher,
+                                doi: item.doi,
+                                paperUrl: item.paperUrl,
+                                source: item.source,
+                              })
+                          )
+                          .slice(0, 8)
+                          .map((item) => (
                           <li key={item.paperId} className="flex items-start justify-between gap-2">
                             <div className="min-w-0 space-y-0.5">
                               <p className="font-medium text-stone-900 truncate">
@@ -2786,9 +2801,7 @@ export function AdminConsolePage({
                                 {item.volume || item.issue || item.pages
                                   ? `${[item.volume ? `${item.volume}권` : '', item.issue ? `${item.issue}호` : '', item.pages ? `p.${item.pages}` : ''].filter(Boolean).join(' ')} · `
                                   : '권·호·쪽 확인되지 않음 · '}
-                                {item.pdfSourceType && item.pdfSourceType !== 'none'
-                                  ? `공식 PDF: ${item.pdfSource || '확인됨'} · `
-                                  : '공식 PDF: 미확보 · '}
+                                PDF 생성·다운로드 차단 · 검색 링크 전용 ·{' '}
                                 {item.verificationBasis
                                   ? `검증 근거: ${item.verificationBasis} · `
                                   : ''}
