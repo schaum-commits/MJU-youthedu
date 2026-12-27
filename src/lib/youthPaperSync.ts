@@ -308,7 +308,15 @@ export function isNonArticleTitle(title: string): boolean {
 export function isDirectPdfUrl(rawUrl?: string | null): boolean {
   const s = String(rawUrl || '').trim().toLowerCase();
   if (!s) return false;
-  return /\.pdf(?:[?#]|$)|\/pdf\/|download.*pdf|contenttype=pdf|format=pdf/i.test(s);
+  return /\.pdf(?:[?#]|$)|\/(?:pdf|epdf|pdfdirect|pdfviewer|viewpdf|getpdf|bitstream)(?:\/|[?#]|$)|\/(?:article|content)\/download|download(?:pdf|file)?=|contenttype=pdf|format=pdf|output=pdf|type=pdf/i.test(
+    s
+  );
+}
+
+export function isDoiRedirectUrl(rawUrl?: string | null): boolean {
+  const s = String(rawUrl || '').trim().toLowerCase();
+  if (!s) return false;
+  return /^https?:\/\/(?:dx\.|www\.)?doi\.org\//i.test(s);
 }
 
 export function isExcludedNonJournalSource(journalName: string, publisher = ''): boolean {
@@ -972,9 +980,8 @@ async function collectPapersViaBrowserFallback(params: {
         work.primary_location?.landing_page_url,
         crItem?.URL,
         work.open_access?.oa_url,
-        `https://doi.org/${doiClean}`,
-      ].find((u) => isTrustedHttpUrl(u));
-      const paperUrl = String(urlCandidate || `https://doi.org/${doiClean}`).slice(0, 500);
+      ].find((u) => isTrustedHttpUrl(u) && !isDirectPdfUrl(u) && !isDoiRedirectUrl(u));
+      const paperUrl = String(urlCandidate || '').slice(0, 500);
 
       const volume = stripTags(String(crItem?.volume || work.biblio?.volume || '')).trim().slice(0, 40);
       const issue = stripTags(String(crItem?.issue || work.biblio?.issue || '')).trim().slice(0, 40);
@@ -1001,7 +1008,8 @@ async function collectPapersViaBrowserFallback(params: {
       } else if (hasVolIssuePage || hasPrintDate) {
         publicationStatus = '정식 게재 확인';
       } else {
-        verificationFailureReason = '권·호·페이지 또는 정식 출판 서지정보가 확인되지 않아 검증 필요 상태로 분류했습니다.';
+        // Strictly exclude unverified papers ('검증 필요')
+        return null;
       }
 
       const pdfSourceType: PdfSourceType = 'none';
@@ -1019,7 +1027,8 @@ async function collectPapersViaBrowserFallback(params: {
         doi: doiClean.slice(0, 200),
         openAlexId,
         crossrefId,
-        paperUrl: isDirectPdfUrl(paperUrl) ? `https://doi.org/${doiClean}`.slice(0, 500) : paperUrl,
+        paperUrl:
+          isDirectPdfUrl(paperUrl) || isDoiRedirectUrl(paperUrl) ? '' : paperUrl,
         source: crItem ? 'OpenAlex + Crossref' : 'OpenAlex',
         openAccess: Boolean(work.open_access?.is_oa),
         citedByCount: Number(work.cited_by_count || 0),
@@ -1028,7 +1037,8 @@ async function collectPapersViaBrowserFallback(params: {
         issue,
         pages,
         initialCollectionSource: crItem ? 'OpenAlex + Crossref (Browser)' : 'OpenAlex API (Browser)',
-        officialJournalUrl: isDirectPdfUrl(paperUrl) ? `https://doi.org/${doiClean}`.slice(0, 500) : paperUrl,
+        officialJournalUrl:
+          isDirectPdfUrl(paperUrl) || isDoiRedirectUrl(paperUrl) ? '' : paperUrl,
         doiCheckStatus: crItem ? 'verified' : 'unverified',
         doiCheckResult: crItem
           ? 'OpenAlex·Crossref 교차 메타데이터 확인됨'
@@ -1478,13 +1488,10 @@ export async function collectAndAnalyzePapers({
         const defaultBasis = (
           draft.abstract.length >= 40 ? '서지·원문 초록 검증 수집' : '공인 학술지 서지 검증 수집'
         ).slice(0, 100);
-        const safePaperUrl = isTrustedHttpUrl(draft.paperUrl)
-          ? draft.paperUrl.slice(0, 500)
-          : `https://doi.org/${verifiedDoi}`.slice(0, 500);
+        const safePaperUrl = isTrustedHttpUrl(draft.paperUrl) ? draft.paperUrl.slice(0, 500) : '';
 
         const allowedDoiStatuses: DoiCheckStatus[] = ['verified', 'mismatch', 'unreachable', 'missing', 'unverified'];
         const allowedMetaStatuses: MetadataVerificationResult[] = ['verified', 'partial', 'failed', 'pending'];
-        const allowedPdfTypes: PdfSourceType[] = ['official_publisher', 'official_repository', 'none'];
         const safeDoiStatus: DoiCheckStatus =
           draft.doiCheckStatus && allowedDoiStatuses.includes(draft.doiCheckStatus)
             ? draft.doiCheckStatus
@@ -1497,13 +1504,18 @@ export async function collectAndAnalyzePapers({
           draft.publicationStatus && PUBLICATION_STATUSES.includes(draft.publicationStatus)
             ? draft.publicationStatus
             : '게재 여부 미확인';
+        if (safePubStatus === '게재 여부 미확인') {
+          return;
+        }
         const safeOfficialPdfUrl = '';
         const safeNonPdfPaperUrl =
-          safePaperUrl && !isDirectPdfUrl(safePaperUrl)
+          safePaperUrl && !isDirectPdfUrl(safePaperUrl) && !isDoiRedirectUrl(safePaperUrl)
             ? safePaperUrl
-            : `https://doi.org/${verifiedDoi}`.slice(0, 500);
+            : '';
         const safeOfficialJournalUrl =
-          isTrustedHttpUrl(draft.officialJournalUrl) && !isDirectPdfUrl(draft.officialJournalUrl)
+          isTrustedHttpUrl(draft.officialJournalUrl) &&
+          !isDirectPdfUrl(draft.officialJournalUrl) &&
+          !isDoiRedirectUrl(draft.officialJournalUrl)
             ? String(draft.officialJournalUrl).slice(0, 500)
             : safeNonPdfPaperUrl;
 
@@ -2521,7 +2533,12 @@ export async function verifyAndPersistStoredPapers(
               : hasOnline
                 ? '온라인 선출판 확인'
                 : '게재 여부 미확인';
-          const crUrl = isTrustedHttpUrl(crItem.URL) ? String(crItem.URL).slice(0, 500) : `https://doi.org/${cleanDoi}`;
+          const crUrl =
+            isTrustedHttpUrl(crItem.URL) &&
+            !isDirectPdfUrl(crItem.URL) &&
+            !isDoiRedirectUrl(crItem.URL)
+              ? String(crItem.URL).slice(0, 500)
+              : '';
           return {
             paperId: p.paperId,
             doi: cleanDoi,
@@ -2533,7 +2550,7 @@ export async function verifyAndPersistStoredPapers(
             publicationStatus: pubStatus,
             lastVerifiedAt: nowIso,
             officialPdfUrl: '',
-            pdfSource: '확인되지 않음',
+            pdfSource: '차단됨 (DOI·PDF 다운로드 차단)',
             pdfSourceType: 'none',
             verificationFailureReason:
               pubStatus === '정식 게재 확인'
@@ -2555,7 +2572,13 @@ export async function verifyAndPersistStoredPapers(
           issue: String(r.issue || '').slice(0, 40),
           pages: String(r.pages || '').slice(0, 40),
           initialCollectionSource: String(r.initialCollectionSource || '확인되지 않음').slice(0, 100),
-          officialJournalUrl: (isTrustedHttpUrl(r.officialJournalUrl) && !isDirectPdfUrl(r.officialJournalUrl) ? r.officialJournalUrl : '').slice(0, 500),
+          officialJournalUrl: (
+            isTrustedHttpUrl(r.officialJournalUrl) &&
+            !isDirectPdfUrl(r.officialJournalUrl) &&
+            !isDoiRedirectUrl(r.officialJournalUrl)
+              ? r.officialJournalUrl
+              : ''
+          ).slice(0, 500),
           doiCheckStatus: r.doiCheckStatus,
           doiCheckResult: String(r.doiCheckResult || '').slice(0, 300),
           metadataVerificationResult: r.metadataVerificationResult,

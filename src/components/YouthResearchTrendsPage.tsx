@@ -28,6 +28,7 @@ import {
   getPaperVerificationBadgeInfo,
   hasConfirmedJournalName,
   isDirectPdfUrl,
+  isDoiRedirectUrl,
   isSyncActivelyRunning,
   isTrustedHttpUrl,
   isValidDoi,
@@ -79,12 +80,13 @@ export function YouthResearchTrendsPage({
   const [periodFilter, setPeriodFilter] = useState<'all' | '3m' | '6m' | '12m' | '60m'>('all');
   const [yearFilter, setYearFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<
-    'all' | 'formal' | 'online_first' | 'accepted' | 'unverified' | 'separate'
+    'all' | 'formal' | 'online_first' | 'accepted' | 'separate'
   >('all');
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest' | 'cited'>('newest');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedPaper, setSelectedPaper] = useState<PaperRecord | null>(null);
   const [copiedPaperId, setCopiedPaperId] = useState<string | null>(null);
+  const [copiedDoiId, setCopiedDoiId] = useState<string | null>(null);
   const [runningLookback, setRunningLookback] = useState<3 | 12 | 60 | null>(null);
   const [verifyingProgress, setVerifyingProgress] = useState<{ done: number; total: number } | null>(
     null
@@ -101,11 +103,14 @@ export function YouthResearchTrendsPage({
 
   const kstContext = useMemo(() => getKstScheduleContext(), []);
 
-  // Strictly exclude any paper whose journal name is not confirmed or originates from Zenodo (CERN)
+  // Strictly exclude papers with unconfirmed journal name, Zenodo (CERN) origin, or unverified publication status ('검증 필요')
   const confirmedJournalPapers = useMemo(
     () =>
       papers.filter(
-        (p) => hasConfirmedJournalName(p.journalName) && !isZenodoRecord(p)
+        (p) =>
+          hasConfirmedJournalName(p.journalName) &&
+          !isZenodoRecord(p) &&
+          getPaperPublicationStatus(p) !== '게재 여부 미확인'
       ),
     [papers]
   );
@@ -268,7 +273,6 @@ export function YouthResearchTrendsPage({
         if (statusFilter === 'formal' && badgeInfo.group !== 'formal') return false;
         if (statusFilter === 'online_first' && badgeInfo.group !== 'online_first') return false;
         if (statusFilter === 'accepted' && badgeInfo.group !== 'accepted') return false;
-        if (statusFilter === 'unverified' && badgeInfo.group !== 'unverified') return false;
         if (statusFilter === 'separate' && badgeInfo.group !== 'separate') return false;
       }
       if (periodCutoffIso && (p.publicationDate || '') < periodCutoffIso) return false;
@@ -397,11 +401,7 @@ export function YouthResearchTrendsPage({
     const yearText = (paper.publicationDate || '').slice(0, 4) || '발행연도 확인되지 않음';
     const biblioText = formatPaperBiblioMeta(paper);
     const biblioPart = biblioText !== '확인되지 않음' ? ` ${biblioText}.` : '';
-    const doiPart = isValidDoi(paper.doi)
-      ? ` https://doi.org/${paper.doi}`
-      : isTrustedHttpUrl(paper.paperUrl)
-        ? ` ${paper.paperUrl}`
-        : '';
+    const doiPart = isValidDoi(paper.doi) ? ` DOI: ${paper.doi}` : '';
     const journalPart =
       paper.journalName && !paper.journalName.includes('미상') ? ` ${paper.journalName}.` : '';
     const citation = `${authorsPart}(${yearText}). ${paper.title}.${journalPart}${biblioPart}${doiPart}`;
@@ -410,6 +410,19 @@ export function YouthResearchTrendsPage({
       setCopiedPaperId(paper.paperId);
       setTimeout(() => {
         setCopiedPaperId((prev) => (prev === paper.paperId ? null : prev));
+      }, 2000);
+    } catch {
+      // Clipboard fallback ignored safely
+    }
+  };
+
+  const handleCopyDoi = async (paper: PaperRecord) => {
+    if (!isValidDoi(paper.doi)) return;
+    try {
+      await navigator.clipboard.writeText(`DOI: ${paper.doi}`);
+      setCopiedDoiId(paper.paperId);
+      setTimeout(() => {
+        setCopiedDoiId((prev) => (prev === paper.paperId ? null : prev));
       }, 2000);
     } catch {
       // Clipboard fallback ignored safely
@@ -646,13 +659,13 @@ export function YouthResearchTrendsPage({
                 </div>
               </div>
               <div className="rounded-lg border border-stone-200 bg-[#F7F6F3] p-4">
-                <p className="text-xs text-stone-500">비정식 · 검증 대기 분류 (통계 제외)</p>
-                <p className="text-base font-bold text-amber-900 tabular-nums mt-1.5">
-                  검증 필요 {dashboardStats.unverifiedCount}편
-                </p>
-                <p className="text-[11px] text-stone-600 mt-1 tabular-nums">
+                <p className="text-xs text-stone-500">기타 정식 외 · 제외 현황</p>
+                <p className="text-base font-bold text-stone-900 tabular-nums mt-1.5">
                   선출판 {dashboardStats.onlineFirstCount} · 확정 {dashboardStats.acceptedCount} ·
                   별도 분류 {dashboardStats.separateCount}
+                </p>
+                <p className="text-[11px] text-stone-600 mt-1 tabular-nums">
+                  목록 제외(검증 필요·학술지 미확인·Zenodo) {dashboardStats.excludedNoJournalCount}편
                 </p>
               </div>
             </div>
@@ -777,11 +790,10 @@ export function YouthResearchTrendsPage({
             >
               <p className="text-xs text-stone-600 leading-relaxed">
                 {researchSyncStatus?.koreanCoverageNotice ||
-                  '실존과 정식 게재가 확인되지 않은 논문은 정식 게재 통계에서 제외됩니다. AI 생성 요약·분석자료는 학술지 원문이 아니며, PDF를 임의로 제작하지 않고 공식 학술지·출판사 확인 URL만 제공합니다.'}
-                {dashboardStats.unverifiedCount > 0 && (
-                  <span className="block mt-1 text-amber-800 font-medium">
-                    참고: 저장된 자료 중 {dashboardStats.unverifiedCount}편은 정식 게재 서지정보(DOI 연결·권·호·페이지) 확인이 완료되지 않아 &lsquo;검증 필요&rsquo;로 분류되며 통계에서 제외됩니다.
-                    {isAdmin && ' 상단 [저장 논문 재검증] 버튼으로 일괄 검증을 실행할 수 있습니다.'}
+                  '학술지명 미확인, Zenodo, 검증 필요(게재 여부 미확인) 자료는 목록과 통계에서 모두 제외되며, PDF 생성·다운로드 없이 검색 링크만 제공합니다.'}
+                {dashboardStats.excludedNoJournalCount > 0 && isAdmin && (
+                  <span className="block mt-1 text-stone-700 font-medium">
+                    참고: 저장된 원본 자료 중 {dashboardStats.excludedNoJournalCount}편은 학술지명 미확인·Zenodo·검증 필요 상태로 목록에서 제외되었습니다. 상단 [저장 논문 재검증] 버튼으로 일괄 재검증을 실행할 수 있습니다.
                   </span>
                 )}
               </p>
@@ -871,7 +883,6 @@ export function YouthResearchTrendsPage({
                         | 'formal'
                         | 'online_first'
                         | 'accepted'
-                        | 'unverified'
                         | 'separate'
                     )
                   }
@@ -881,7 +892,6 @@ export function YouthResearchTrendsPage({
                   <option value="formal">확인 완료 (정식 게재)</option>
                   <option value="online_first">온라인 선출판</option>
                   <option value="accepted">게재 확정 (권·호 배정 전)</option>
-                  <option value="unverified">검증 필요 (게재 여부 미확인)</option>
                   <option value="separate">별도 분류 (프리프린트·학위·발표자료)</option>
                 </select>
 
@@ -932,10 +942,9 @@ export function YouthResearchTrendsPage({
                 {statusFilter === 'formal' && ' · 확인 완료(정식 게재)'}
                 {statusFilter === 'online_first' && ' · 온라인 선출판'}
                 {statusFilter === 'accepted' && ' · 게재 확정'}
-                {statusFilter === 'unverified' && ' · 검증 필요'}
                 {statusFilter === 'separate' && ' · 별도 분류'}
                 {dashboardStats.excludedNoJournalCount > 0 &&
-                  ` · 학술지명 미확인 ${dashboardStats.excludedNoJournalCount}편 제외`}
+                  ` · 제외됨(학술지 미확인·Zenodo·검증 필요) ${dashboardStats.excludedNoJournalCount}편`}
                 {periodFilter !== 'all' &&
                   ` · 기간: ${
                     periodFilter === '3m'
@@ -1000,18 +1009,7 @@ export function YouthResearchTrendsPage({
                 const badgeInfo = getPaperVerificationBadgeInfo(paper);
                 const biblioText = formatPaperBiblioMeta(paper);
                 const verifiedAuthors = sanitizeVerifiedAuthors(paper.authors || [], 25);
-                const doiSearchUrl = isValidDoi(paper.doi) ? `https://doi.org/${paper.doi}` : '';
-                const safeLandingUrl =
-                  !doiSearchUrl &&
-                  isTrustedHttpUrl(paper.officialJournalUrl) &&
-                  !isDirectPdfUrl(paper.officialJournalUrl)
-                    ? paper.officialJournalUrl!
-                    : !doiSearchUrl &&
-                        isTrustedHttpUrl(paper.paperUrl) &&
-                        !isDirectPdfUrl(paper.paperUrl)
-                      ? paper.paperUrl!
-                      : '';
-                const primaryUrl = doiSearchUrl || safeLandingUrl;
+                const hasValidDoi = isValidDoi(paper.doi);
                 const scholarUrl = buildGoogleScholarPaperUrl(
                   paper.title,
                   verifiedAuthors[0]
@@ -1103,7 +1101,7 @@ export function YouthResearchTrendsPage({
                       </p>
                     ) : (
                       <p className="text-xs text-stone-500 leading-relaxed">
-                        원문 초록이 공개 API에서 제공되지 않은 서지 논문입니다. DOI·원문 링크 또는 Google Scholar에서 상세 내용을 확인하세요.
+                        원문 초록이 공개 API에서 제공되지 않은 서지 논문입니다. 구글 학술검색에서 상세 내용을 확인하세요. (DOI 링크를 통한 PDF 다운로드 차단)
                       </p>
                     )}
 
@@ -1158,16 +1156,25 @@ export function YouthResearchTrendsPage({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-3 text-xs">
-                        {primaryUrl && (
-                          <a
-                            href={primaryUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 font-medium text-stone-700 hover:text-[#002968]"
+                        {hasValidDoi && (
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyDoi(paper)}
+                            title={`DOI 직접 이동·PDF 다운로드 차단 (${paper.doi})`}
+                            className="inline-flex items-center gap-1 font-medium text-stone-700 hover:text-[#002968] cursor-pointer"
                           >
-                            {paper.doi ? 'DOI 검색 링크' : '공식 학술지 검색'}
-                            <ArrowUpRight className="w-3.5 h-3.5" />
-                          </a>
+                            {copiedDoiId === paper.paperId ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-700" />
+                                DOI 복사됨
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                DOI 복사 (직접 링크 차단)
+                              </>
+                            )}
+                          </button>
                         )}
                         <a
                           href={scholarUrl}
@@ -1478,19 +1485,17 @@ export function YouthResearchTrendsPage({
 
               {/* Verification Audit Trail & Search-Only Link Policy */}
               {(() => {
-                const badgeInfo = getPaperVerificationBadgeInfo(selectedPaper);
-                const doiSearchUrl = isValidDoi(selectedPaper.doi)
-                  ? `https://doi.org/${selectedPaper.doi}`
-                  : '';
-                const officialSearchUrl =
-                  doiSearchUrl ||
-                  (isTrustedHttpUrl(selectedPaper.officialJournalUrl) &&
-                  !isDirectPdfUrl(selectedPaper.officialJournalUrl)
+                const hasValidDoi = isValidDoi(selectedPaper.doi);
+                const safeNonDoiNonPdfUrl =
+                  isTrustedHttpUrl(selectedPaper.officialJournalUrl) &&
+                  !isDirectPdfUrl(selectedPaper.officialJournalUrl) &&
+                  !isDoiRedirectUrl(selectedPaper.officialJournalUrl)
                     ? selectedPaper.officialJournalUrl!
                     : isTrustedHttpUrl(selectedPaper.paperUrl) &&
-                        !isDirectPdfUrl(selectedPaper.paperUrl)
+                        !isDirectPdfUrl(selectedPaper.paperUrl) &&
+                        !isDoiRedirectUrl(selectedPaper.paperUrl)
                       ? selectedPaper.paperUrl!
-                      : '');
+                      : '';
                 const scholarSearchUrl = buildGoogleScholarPaperUrl(
                   selectedPaper.title,
                   sanitizeVerifiedAuthors(selectedPaper.authors || [], 1)[0]
@@ -1534,9 +1539,13 @@ export function YouthResearchTrendsPage({
                           </dd>
                         </div>
                         <div>
-                          <dt className="text-stone-500">공식 검색 확인 URL</dt>
-                          <dd className="font-medium text-stone-800 truncate">
-                            {officialSearchUrl || '확인되지 않음'}
+                          <dt className="text-stone-500">DOI 직접 링크 · PDF 이동</dt>
+                          <dd className="font-semibold text-stone-700 truncate">
+                            {hasValidDoi
+                              ? '차단됨 (PDF 자동 다운로드 방지)'
+                              : safeNonDoiNonPdfUrl
+                                ? safeNonDoiNonPdfUrl
+                                : '확인되지 않음'}
                           </dd>
                         </div>
                         <div>
@@ -1553,7 +1562,7 @@ export function YouthResearchTrendsPage({
                         <div>
                           <dt className="text-stone-500">PDF 생성 · 다운로드</dt>
                           <dd className="font-semibold text-stone-700">
-                            원천 차단됨 (검색 링크만 제공)
+                            원천 차단됨 (DOI 직접 링크 포함)
                           </dd>
                         </div>
                         <div>
@@ -1575,31 +1584,35 @@ export function YouthResearchTrendsPage({
                         구글 학술검색에서 찾기
                         <ExternalLink className="w-3.5 h-3.5" />
                       </a>
-                      {officialSearchUrl && (
-                        <a
-                          href={officialSearchUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className={`inline-flex items-center gap-1 px-3 py-1.5 font-medium rounded-md border ${
-                            badgeInfo.group === 'unverified'
-                              ? 'text-stone-800 bg-stone-100 border-stone-300 hover:bg-stone-200'
-                              : 'text-[#002968] bg-white border-[#002968]/30 hover:bg-[#F4F7FB]'
-                          }`}
+                      {hasValidDoi && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyDoi(selectedPaper)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 font-medium text-[#002968] bg-white border border-[#002968]/30 hover:bg-[#F4F7FB] rounded-md cursor-pointer"
                         >
-                          {selectedPaper.doi ? 'DOI 검색 링크 열기' : '공식 서지 링크 열기'}
-                          <ArrowUpRight className="w-3.5 h-3.5" />
-                        </a>
+                          {copiedDoiId === selectedPaper.paperId ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-700" />
+                              DOI 복사됨
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              DOI 식별자 복사
+                            </>
+                          )}
+                        </button>
                       )}
                       <button
                         type="button"
                         disabled
                         className="inline-flex items-center gap-1 px-3 py-1.5 font-medium text-stone-400 bg-stone-100 border border-stone-200 rounded-md cursor-not-allowed"
                       >
-                        PDF 생성·다운로드 원천 차단
+                        DOI · PDF 다운로드 원천 차단
                       </button>
                     </div>
                     <p className="text-[11px] text-stone-500 leading-relaxed">
-                      본 플랫폼은 학술지명이 확인된 논문만 표시하며, 논문 PDF 파일 생성 및 직접 다운로드를 원천 차단합니다. 위 구글 학술검색·DOI 링크를 통해 공식 출처에서 직접 확인해 주세요.
+                      본 플랫폼은 논문 PDF 파일 생성·다운로드와 DOI 직접 링크 이동을 통한 PDF 자동 다운로드를 원천 차단합니다. 구글 학술검색 또는 DOI 식별자 복사로 서지 정보를 확인해 주세요.
                     </p>
                   </div>
                 );

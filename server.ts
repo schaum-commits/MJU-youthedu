@@ -1724,7 +1724,15 @@ function extractBibliographicFields(
 function isDirectPdfUrl(rawUrl?: string | null): boolean {
   const s = String(rawUrl || '').trim().toLowerCase();
   if (!s) return false;
-  return /\.pdf(?:[?#]|$)|\/pdf\/|download.*pdf|contenttype=pdf|format=pdf/i.test(s);
+  return /\.pdf(?:[?#]|$)|\/(?:pdf|epdf|pdfdirect|pdfviewer|viewpdf|getpdf|bitstream)(?:\/|[?#]|$)|\/(?:article|content)\/download|download(?:pdf|file)?=|contenttype=pdf|format=pdf|output=pdf|type=pdf/i.test(
+    s
+  );
+}
+
+function isDoiRedirectUrl(rawUrl?: string | null): boolean {
+  const s = String(rawUrl || '').trim().toLowerCase();
+  if (!s) return false;
+  return /^https?:\/\/(?:dx\.|www\.)?doi\.org\//i.test(s);
 }
 
 // Strict policy: PDF generation and direct PDF downloads are completely blocked.
@@ -1899,11 +1907,12 @@ async function checkDoiLiveConnection(doi: string): Promise<{
   reachable: boolean;
   statusCode: number;
   finalUrl: string;
+  isPdfDownload: boolean;
   error?: string;
 }> {
   const cleanDoi = normalizeDoi(doi);
   if (!isValidDoi(cleanDoi)) {
-    return { reachable: false, statusCode: 0, finalUrl: '', error: 'DOI 형식 오류' };
+    return { reachable: false, statusCode: 0, finalUrl: '', isPdfDownload: false, error: 'DOI 형식 오류' };
   }
   const doiUrl = `https://doi.org/${cleanDoi}`;
   try {
@@ -1921,12 +1930,23 @@ async function checkDoiLiveConnection(doi: string): Promise<{
         signal: AbortSignal.timeout(5000),
       });
     }
-    const finalUrl = isTrustedHttpUrl(res.url) ? res.url : '';
+    const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+    const contentDisposition = String(res.headers.get('content-disposition') || '').toLowerCase();
+    const rawFinalUrl = isTrustedHttpUrl(res.url) ? res.url : '';
+    const isPdfDownload =
+      contentType.includes('application/pdf') ||
+      contentType.includes('application/x-pdf') ||
+      contentType.includes('application/octet-stream') ||
+      contentDisposition.includes('attachment') ||
+      contentDisposition.includes('.pdf') ||
+      isDirectPdfUrl(rawFinalUrl);
+    const finalUrl = isPdfDownload || isDoiRedirectUrl(rawFinalUrl) ? '' : rawFinalUrl;
     const reachable = res.status >= 200 && res.status < 400;
     return {
       reachable,
       statusCode: res.status,
       finalUrl,
+      isPdfDownload,
       error: reachable ? undefined : `DOI 응답 HTTP ${res.status}`,
     };
   } catch (err) {
@@ -1934,6 +1954,7 @@ async function checkDoiLiveConnection(doi: string): Promise<{
       reachable: false,
       statusCode: 0,
       finalUrl: '',
+      isPdfDownload: false,
       error: err instanceof Error ? err.message.slice(0, 120) : 'DOI 연결 시간 초과',
     };
   }
@@ -2533,9 +2554,9 @@ function normalizeCrossrefCandidate(
 
   const rawCrUrl = crItem.URL || '';
   const paperUrl = (
-    isTrustedHttpUrl(rawCrUrl) && !isDirectPdfUrl(rawCrUrl)
+    isTrustedHttpUrl(rawCrUrl) && !isDirectPdfUrl(rawCrUrl) && !isDoiRedirectUrl(rawCrUrl)
       ? rawCrUrl
-      : `https://doi.org/${doiClean}`
+      : ''
   ).slice(0, 500);
   const biblio = extractBibliographicFields(null, crItem);
   const pdfInfo = resolveOfficialPdfInfo(null, crItem, journalName);
@@ -2553,6 +2574,9 @@ function normalizeCrossrefCandidate(
     authorCount: authors.length,
     hasIssnOrKci: verification.issns.length > 0,
   });
+  if (statusInfo.publicationStatus === '게재 여부 미확인') {
+    return null;
+  }
   const nowIso = new Date().toISOString();
 
   return {
@@ -2853,9 +2877,8 @@ async function handleCollectPapers(req: Request, res: Response) {
         work.primary_location?.landing_page_url,
         crItem?.URL,
         work.open_access?.oa_url,
-        `https://doi.org/${verification.doi}`,
-      ].find((u) => isTrustedHttpUrl(u) && !isDirectPdfUrl(u));
-      const paperUrl = String(urlCandidate || `https://doi.org/${verification.doi}`).slice(0, 500);
+      ].find((u) => isTrustedHttpUrl(u) && !isDirectPdfUrl(u) && !isDoiRedirectUrl(u));
+      const paperUrl = String(urlCandidate || '').slice(0, 500);
       const biblio = extractBibliographicFields(work, crItem);
       const pdfInfo = resolveOfficialPdfInfo(work, crItem, journalName);
       const doiCheckStatus: DoiCheckStatus = crItem ? 'verified' : 'unverified';
@@ -2874,6 +2897,10 @@ async function handleCollectPapers(req: Request, res: Response) {
         authorCount: authors.length,
         hasIssnOrKci: verification.issns.length > 0,
       });
+      if (statusInfo.publicationStatus === '게재 여부 미확인') {
+        droppedUnverifiedCount += 1;
+        return null;
+      }
       const nowIso = new Date().toISOString();
 
       return {
@@ -3158,8 +3185,7 @@ async function searchGlobalOpenAlexAndCrossref(params: {
       const urlCandidate = [
         work.primary_location?.landing_page_url,
         crItem?.URL,
-        `https://doi.org/${verification.doi}`,
-      ].find((u) => isTrustedHttpUrl(u) && !isDirectPdfUrl(u));
+      ].find((u) => isTrustedHttpUrl(u) && !isDirectPdfUrl(u) && !isDoiRedirectUrl(u));
 
       const biblio = extractBibliographicFields(work, crItem);
       const pdfInfo = resolveOfficialPdfInfo(work, crItem, journalName);
@@ -3179,6 +3205,10 @@ async function searchGlobalOpenAlexAndCrossref(params: {
         authorCount: verification.verifiedAuthors.length,
         hasIssnOrKci: verification.issns.length > 0,
       });
+      if (statusInfo.publicationStatus === '게재 여부 미확인') {
+        droppedUnverifiedCount += 1;
+        continue;
+      }
 
       items.push({
         paperId: makeSafePaperId(work.id || '', verification.doi, title),
@@ -3192,7 +3222,7 @@ async function searchGlobalOpenAlexAndCrossref(params: {
         region: regionInfo.region,
         regionReason: regionInfo.reason,
         doi: verification.doi,
-        paperUrl: String(urlCandidate || `https://doi.org/${verification.doi}`).slice(0, 500),
+        paperUrl: String(urlCandidate || '').slice(0, 500),
         source: crItem ? 'OpenAlex + Crossref' : 'OpenAlex',
         issns: verification.issns,
         verificationBasis: verification.verificationBasis,
@@ -3296,9 +3326,9 @@ async function searchGlobalOpenAlexAndCrossref(params: {
       seenTitle.add(normT);
 
       const paperUrl =
-        isTrustedHttpUrl(cr.URL) && !isDirectPdfUrl(cr.URL)
+        isTrustedHttpUrl(cr.URL) && !isDirectPdfUrl(cr.URL) && !isDoiRedirectUrl(cr.URL)
           ? String(cr.URL).slice(0, 500)
-          : `https://doi.org/${verification.doi}`;
+          : '';
 
       const biblio = extractBibliographicFields(null, cr);
       const pdfInfo = resolveOfficialPdfInfo(null, cr, journalName);
@@ -3316,6 +3346,10 @@ async function searchGlobalOpenAlexAndCrossref(params: {
         authorCount: verification.verifiedAuthors.length,
         hasIssnOrKci: verification.issns.length > 0,
       });
+      if (statusInfo.publicationStatus === '게재 여부 미확인') {
+        droppedUnverifiedCount += 1;
+        continue;
+      }
 
       items.push({
         paperId: makeSafePaperId('', verification.doi, title),
@@ -3602,16 +3636,25 @@ async function handleVerifyPapers(req: Request, res: Response) {
         paperId,
         doi: cleanDoi,
         initialCollectionSource,
-        officialJournalUrl: doiConn.reachable && doiConn.finalUrl ? doiConn.finalUrl.slice(0, 500) : '',
+        officialJournalUrl:
+          doiConn.reachable &&
+          !doiConn.isPdfDownload &&
+          doiConn.finalUrl &&
+          !isDirectPdfUrl(doiConn.finalUrl) &&
+          !isDoiRedirectUrl(doiConn.finalUrl)
+            ? doiConn.finalUrl.slice(0, 500)
+            : '',
         doiCheckStatus: (doiConn.reachable ? 'unverified' : 'unreachable') as DoiCheckStatus,
         doiCheckResult: doiConn.reachable
-          ? `DOI 연결 확인(HTTP ${doiConn.statusCode}), 단 Crossref/OpenAlex 메타데이터 미등록`
+          ? `DOI 연결 확인(HTTP ${doiConn.statusCode})${doiConn.isPdfDownload ? ' · PDF 다운로드 감지·차단됨' : ''}, 단 Crossref/OpenAlex 메타데이터 미등록`
           : `DOI 연결 실패: ${doiConn.error || '응답 없음'}`,
         metadataVerificationResult: 'failed' as MetadataVerificationResult,
         publicationStatus: '게재 여부 미확인' as PublicationStatus,
         lastVerifiedAt: nowIso,
         officialPdfUrl: '',
-        pdfSource: '확인되지 않음',
+        pdfSource: doiConn.isPdfDownload
+          ? '차단됨 (DOI 링크 PDF 다운로드 감지·차단)'
+          : '차단됨 (PDF 생성·다운로드 미지원)',
         pdfSourceType: 'none' as PdfSourceType,
         verificationFailureReason: doiConn.reachable
           ? 'Crossref 및 OpenAlex DB에서 해당 DOI의 서지정보를 확인할 수 없습니다.'
@@ -3628,7 +3671,12 @@ async function handleVerifyPapers(req: Request, res: Response) {
         paperId,
         doi: cleanDoi,
         initialCollectionSource,
-        officialJournalUrl: isTrustedHttpUrl(crItem?.URL) ? String(crItem?.URL).slice(0, 500) : '',
+        officialJournalUrl:
+          isTrustedHttpUrl(crItem?.URL) &&
+          !isDirectPdfUrl(crItem?.URL) &&
+          !isDoiRedirectUrl(crItem?.URL)
+            ? String(crItem?.URL).slice(0, 500)
+            : '',
         doiCheckStatus: 'mismatch' as DoiCheckStatus,
         doiCheckResult: `DOI 등록 제목 불일치 (등록 제목: ${registeredTitle.slice(0, 80)})`,
         metadataVerificationResult: 'failed' as MetadataVerificationResult,
@@ -3676,8 +3724,11 @@ async function handleVerifyPapers(req: Request, res: Response) {
     const doiCheckParts: string[] = [];
     if (crItem) doiCheckParts.push('Crossref 확인');
     if (oaWork) doiCheckParts.push('OpenAlex 확인');
-    if (doiConn.reachable) doiCheckParts.push(`doi.org 연결 확인(HTTP ${doiConn.statusCode})`);
-    else if (doiConn.statusCode > 0) doiCheckParts.push(`doi.org HTTP ${doiConn.statusCode}`);
+    if (doiConn.reachable) {
+      doiCheckParts.push(
+        `doi.org 연결 확인(HTTP ${doiConn.statusCode})${doiConn.isPdfDownload ? ' · PDF 다운로드 감지·차단됨' : ''}`
+      );
+    } else if (doiConn.statusCode > 0) doiCheckParts.push(`doi.org HTTP ${doiConn.statusCode}`);
     else doiCheckParts.push('doi.org 직접 연결 미확인');
 
     const statusInfo = determinePublicationStatus({
@@ -3699,11 +3750,10 @@ async function handleVerifyPapers(req: Request, res: Response) {
 
     const officialJournalUrl = String(
       [
-        doiConn.reachable ? doiConn.finalUrl : '',
+        doiConn.reachable && !doiConn.isPdfDownload ? doiConn.finalUrl : '',
         oaWork?.primary_location?.landing_page_url,
         crItem?.URL,
-        `https://doi.org/${cleanDoi}`,
-      ].find((u) => isTrustedHttpUrl(u) && !isDirectPdfUrl(u)) || `https://doi.org/${cleanDoi}`
+      ].find((u) => isTrustedHttpUrl(u) && !isDirectPdfUrl(u) && !isDoiRedirectUrl(u)) || ''
     ).slice(0, 500);
 
     const failureReason =

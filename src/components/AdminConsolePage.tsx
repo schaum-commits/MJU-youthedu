@@ -42,6 +42,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   AcademicSourcesStatusResponse,
+  buildGoogleScholarPaperUrl,
   collectAndAnalyzePapers,
   DbpiaSearchTestResult,
   evaluateMonthlySyncDue,
@@ -2758,6 +2759,7 @@ export function AdminConsolePage({
                           .filter(
                             (item) =>
                               hasConfirmedJournalName(item.journalName) &&
+                              item.publicationStatus !== '게재 여부 미확인' &&
                               !isZenodoRecord({
                                 journalName: item.journalName,
                                 publisher: item.publisher,
@@ -2808,16 +2810,14 @@ export function AdminConsolePage({
                                 지역 판정: {item.regionReason}
                               </p>
                             </div>
-                            {item.paperUrl && (
-                              <a
-                                href={item.paperUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="text-[11px] font-semibold text-[#002968] hover:underline whitespace-nowrap shrink-0"
-                              >
-                                원문 확인
-                              </a>
-                            )}
+                            <a
+                              href={buildGoogleScholarPaperUrl(item.title, item.authors[0])}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[11px] font-semibold text-[#002968] hover:underline whitespace-nowrap shrink-0"
+                            >
+                              학술검색
+                            </a>
                           </li>
                         ))}
                       </ul>
